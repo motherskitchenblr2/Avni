@@ -34,6 +34,7 @@ import com.example.omniroute.ui.theme.*
 fun DashboardScreen(
     viewModel: OmniRouteViewModel,
     onNavigateToPlayground: () -> Unit,
+    onNavigateToUsage: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeCombo by viewModel.activeCombo.collectAsState()
@@ -193,6 +194,68 @@ fun DashboardScreen(
                     subValue = "Sub-second stream",
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+
+        // API Usage Analytics Shortcut Card
+        item {
+            Surface(
+                color = OmniSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    Brush.horizontalGradient(listOf(OmniMagenta.copy(alpha = 0.6f), OmniCyan.copy(alpha = 0.6f)))
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .clickable { onNavigateToUsage() }
+                    .testTag("dashboard_open_usage_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(OmniCyanGlow),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.BarChart,
+                                contentDescription = "API Usage Analytics",
+                                tint = OmniCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                "API Usage & Traffic Analytics",
+                                color = OmniTextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "View token savings trends, provider shares & efficiency rings",
+                                color = OmniTextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = "Open API Usage",
+                        tint = OmniCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
