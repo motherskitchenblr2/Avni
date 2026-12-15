@@ -280,3 +280,16 @@ docker-compose.yml.bak
 
 # CLI local cache/state
 .playwright-cli
+
+# Firebase emulator logs & local Android Firebase config (keep in GitHub Secrets for CI)
+*-debug.log
+app/google-services.json
+
+# Companion Web App (/web)
+web/node_modules/
+web/dist/
+web/.env
+web/.env.local
+web/.env.*.local
+!web/.env.example
+

@@ -1,0 +1,320 @@
+import type { ProviderShare, TokenSavingsBarGroup } from "../lib/usageAnalytics";
+
+export function AreaSparklineSvg({
+  id,
+  points,
+  lineColor,
+  fillColor,
+}: {
+  id: string;
+  points: number[];
+  lineColor: string;
+  fillColor: string;
+}) {
+  const width = 260;
+  const height = 82;
+  const leftPad = 24;
+  const topPad = 6;
+  const bottomPad = 6;
+  const chartW = width - leftPad - 6;
+  const chartH = height - topPad - bottomPad;
+
+  const coords = points.map((val, idx) => {
+    const x = leftPad + (idx / Math.max(1, points.length - 1)) * chartW;
+    const y = topPad + chartH * (1 - Math.max(0, Math.min(100, val)) / 100);
+    return { x, y };
+  });
+
+  let lineD = `M ${coords[0].x} ${coords[0].y}`;
+  for (let i = 1; i < coords.length; i++) {
+    const prev = coords[i - 1];
+    const curr = coords[i];
+    const midX = (prev.x + curr.x) / 2;
+    lineD += ` C ${midX} ${prev.y}, ${midX} ${curr.y}, ${curr.x} ${curr.y}`;
+  }
+  const fillD = `${lineD} L ${coords[coords.length - 1].x} ${topPad + chartH} L ${coords[0].x} ${topPad + chartH} Z`;
+  const last = coords[coords.length - 1];
+  const gradId = `spark-grad-${id}`;
+
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-20 overflow-visible">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={fillColor} stopOpacity="0.48" />
+          <stop offset="100%" stopColor={fillColor} stopOpacity="0.02" />
+        </linearGradient>
+      </defs>
+      {[
+        { label: "100", frac: 0 },
+        { label: "50", frac: 0.5 },
+        { label: "25", frac: 0.85 },
+      ].map((tick) => {
+        const y = topPad + chartH * tick.frac;
+        return (
+          <g key={tick.label}>
+            <text x={0} y={y + 3} fontSize="8" fill="#64748B" fontFamily="monospace">
+              {tick.label}
+            </text>
+            <line
+              x1={leftPad}
+              y1={y}
+              x2={width}
+              y2={y}
+              stroke="#243047"
+              strokeOpacity="0.45"
+              strokeWidth="0.8"
+            />
+          </g>
+        );
+      })}
+      <path d={fillD} fill={`url(#${gradId})`} />
+      <path d={lineD} fill="none" stroke={lineColor} strokeWidth="2.2" strokeLinecap="round" />
+      <circle cx={last.x} cy={last.y} r="5" fill={lineColor} fillOpacity="0.28" />
+      <circle cx={last.x} cy={last.y} r="2.6" fill={lineColor} />
+    </svg>
+  );
+}
+
+export function GroupedGradientBarSvg({
+  groups,
+  selectedIndex,
+  onSelectGroup,
+}: {
+  groups: TokenSavingsBarGroup[];
+  selectedIndex: number;
+  onSelectGroup: (index: number) => void;
+}) {
+  const width = 460;
+  const height = 210;
+  const leftAxis = 36;
+  const topPad = 22;
+  const bottomAxis = 26;
+  const chartW = width - leftAxis - 8;
+  const chartH = height - topPad - bottomAxis;
+  const baseY = topPad + chartH;
+  const groupW = chartW / Math.max(1, groups.length);
+  const barW = 20;
+  const gap = 8;
+  const totalBarsW = barW * 3 + gap * 2;
+
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-52 select-none">
+      <defs>
+        <linearGradient id="bar-rtk" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#EC4899" />
+          <stop offset="100%" stopColor="#A855F7" stopOpacity="0.6" />
+        </linearGradient>
+        <linearGradient id="bar-cache" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#F97316" />
+          <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.55" />
+        </linearGradient>
+        <linearGradient id="bar-free" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#00F0FF" />
+          <stop offset="100%" stopColor="#38BDF8" stopOpacity="0.55" />
+        </linearGradient>
+      </defs>
+
+      {[100, 80, 60, 40, 20].map((pct) => {
+        const y = topPad + chartH * (1 - pct / 100);
+        return (
+          <g key={pct}>
+            <text x={0} y={y + 3} fontSize="9.5" fill="#64748B" fontFamily="monospace">
+              {pct}%
+            </text>
+            <line
+              x1={leftAxis}
+              y1={y}
+              x2={width - 4}
+              y2={y}
+              stroke="#243047"
+              strokeDasharray="4 4"
+              strokeWidth="0.9"
+            />
+          </g>
+        );
+      })}
+
+      <line x1={leftAxis} y1={topPad} x2={leftAxis} y2={baseY} stroke="#243047" strokeWidth="1" />
+      <line x1={leftAxis} y1={baseY} x2={width - 4} y2={baseY} stroke="#243047" strokeWidth="1" />
+
+      {groups.map((group, gIdx) => {
+        const startX = leftAxis + gIdx * groupW;
+        const isSelected = gIdx === selectedIndex;
+        const barsStartX = startX + (groupW - totalBarsW) / 2;
+        const vals = [
+          { pct: group.rtkSavedPercent, fill: "url(#bar-rtk)" },
+          { pct: group.cacheHitPercent, fill: "url(#bar-cache)" },
+          { pct: group.freeRoutedPercent, fill: "url(#bar-free)" },
+        ];
+
+        return (
+          <g
+            key={group.label}
+            onClick={() => onSelectGroup(gIdx)}
+            className="cursor-pointer"
+          >
+            <rect
+              x={startX + 6}
+              y={topPad - 8}
+              width={groupW - 12}
+              height={chartH + 10}
+              rx={10}
+              fill={isSelected ? "#1B2335" : "transparent"}
+              fillOpacity={isSelected ? 0.65 : 0}
+            />
+            {vals.map((bar, bIdx) => {
+              const h = Math.max(4, chartH * (bar.pct / 100));
+              const x = barsStartX + bIdx * (barW + gap);
+              const y = baseY - h;
+              return (
+                <g key={bIdx}>
+                  <rect x={x} y={y} width={barW} height={h} rx={5} fill={bar.fill} />
+                  <text
+                    x={x + barW / 2}
+                    y={y - 5}
+                    textAnchor="middle"
+                    fontSize="9"
+                    fill="#CBD5E1"
+                    fontFamily="monospace"
+                  >
+                    {Math.round(bar.pct)}%
+                  </text>
+                </g>
+              );
+            })}
+            <text
+              x={startX + groupW / 2}
+              y={baseY + 17}
+              textAnchor="middle"
+              fontSize="11"
+              fontWeight={isSelected ? "700" : "500"}
+              fill={isSelected ? "#00F0FF" : "#94A3B8"}
+            >
+              {group.label}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+export function EfficiencyDonutSvg({
+  percentage,
+  primaryColor,
+  secondaryColor,
+}: {
+  percentage: number;
+  primaryColor: string;
+  secondaryColor: string;
+}) {
+  const size = 68;
+  const stroke = 7;
+  const r = (size - stroke) / 2;
+  const circ = 2 * Math.PI * r;
+  const dash = (Math.max(0, Math.min(100, percentage)) / 100) * circ;
+
+  return (
+    <div className="relative w-16 h-16 shrink-0 flex items-center justify-center">
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90">
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={secondaryColor}
+          strokeOpacity="0.28"
+          strokeWidth={stroke}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={primaryColor}
+          strokeWidth={stroke}
+          strokeLinecap="round"
+          strokeDasharray={`${dash} ${circ - dash}`}
+        />
+      </svg>
+      <span className="absolute text-xs font-bold font-mono text-[#F1F5F9]">
+        {percentage}%
+      </span>
+    </div>
+  );
+}
+
+export function VariableRadiusRosePieSvg({
+  shares,
+  selectedIndex,
+  onSelectSlice,
+}: {
+  shares: ProviderShare[];
+  selectedIndex: number;
+  onSelectSlice: (idx: number) => void;
+}) {
+  const size = 168;
+  const cx = size / 2;
+  const cy = size / 2;
+  const maxR = 72;
+  const total = Math.max(1, shares.reduce((acc, s) => acc + s.sharePercent, 0));
+  const maxShare = Math.max(1, ...shares.map((s) => s.sharePercent));
+
+  let startDeg = -90;
+
+  return (
+    <svg viewBox={`0 0 ${size} ${size}`} className="w-40 h-40 shrink-0 select-none">
+      {shares.map((share, idx) => {
+        const sweep = (share.sharePercent / total) * 360;
+        const endDeg = startDeg + sweep;
+        const isSelected = idx === selectedIndex;
+        const ratio = Math.max(0.45, Math.min(1, share.sharePercent / maxShare));
+        const r = Math.min(maxR, maxR * (0.62 + 0.32 * ratio) + (isSelected ? 5 : 0));
+
+        const startRad = (startDeg * Math.PI) / 180;
+        const endRad = (endDeg * Math.PI) / 180;
+        const x1 = cx + r * Math.cos(startRad);
+        const y1 = cy + r * Math.sin(startRad);
+        const x2 = cx + r * Math.cos(endRad);
+        const y2 = cy + r * Math.sin(endRad);
+        const largeArc = sweep > 180 ? 1 : 0;
+        const d = `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
+
+        const midRad = ((startDeg + sweep / 2) * Math.PI) / 180;
+        const lx = cx + r * 0.6 * Math.cos(midRad);
+        const ly = cy + r * 0.6 * Math.sin(midRad);
+
+        startDeg = endDeg;
+
+        return (
+          <g
+            key={share.providerId}
+            onClick={() => onSelectSlice(idx)}
+            className="cursor-pointer transition-opacity hover:opacity-95"
+          >
+            <path
+              d={d}
+              fill={share.accent}
+              stroke={isSelected ? "#F1F5F9" : "#0B0F19"}
+              strokeWidth={isSelected ? 2 : 1.5}
+            />
+            {sweep >= 24 && (
+              <text
+                x={lx}
+                y={ly + 3}
+                textAnchor="middle"
+                fontSize="10"
+                fontWeight="700"
+                fill="#0B0F19"
+                fontFamily="monospace"
+              >
+                {Math.round(share.sharePercent)}%
+              </text>
+            )}
+          </g>
+        );
+      })}
+      <circle cx={cx} cy={cy} r={8} fill="#0B0F19" stroke="#243047" strokeWidth="1.2" />
+    </svg>
+  );
+}

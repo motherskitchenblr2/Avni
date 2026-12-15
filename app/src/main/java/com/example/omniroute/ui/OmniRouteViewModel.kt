@@ -22,7 +22,7 @@ enum class NavigationTab(val title: String) {
 }
 
 class OmniRouteViewModel(
-    private val repository: OmniRouteRepository = OmniRouteRepository()
+    private val repository: OmniRouteRepository
 ) : ViewModel() {
 
     private val _currentTab = MutableStateFlow(NavigationTab.DASHBOARD)
@@ -37,6 +37,7 @@ class OmniRouteViewModel(
     private val _usageTimeframe = MutableStateFlow(UsageTimeframe.DAYS_30)
     val usageTimeframe: StateFlow<UsageTimeframe> = _usageTimeframe.asStateFlow()
 
+    val syncState = repository.syncState
     val providers = repository.providers
     val combos = repository.combos
     val activeCombo = repository.activeCombo
@@ -164,6 +165,15 @@ class OmniRouteViewModel(
 
     fun selectTelemetry(log: TelemetryLog?) {
         _selectedTelemetry.value = log
+    }
+
+    fun detachCloudSync() {
+        repository.close()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        repository.close()
     }
 
     private fun buildUsageSnapshot(

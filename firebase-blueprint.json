@@ -1,0 +1,261 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated OmniRoute workspace settings synced across Android and Web.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in gateway header."
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address."
+        },
+        "activeComboId": {
+          "type": "string",
+          "description": "ID of the currently active routing combo."
+        },
+        "compressionEnabled": {
+          "type": "boolean",
+          "description": "Whether RTK + Caveman prompt compression is active."
+        },
+        "simulate429": {
+          "type": "boolean",
+          "description": "Whether primary upstream 429 failover simulation is enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last workspace update."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "activeComboId",
+        "compressionEnabled",
+        "simulate429",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProviderConfig": {
+      "title": "ProviderConfig",
+      "description": "User-configured LLM provider state, circuit breaker status, and latency telemetry.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["FREE_TIER", "COMMERCIAL", "OPEN_SOURCE", "LOCAL"]
+        },
+        "description": {
+          "type": "string"
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "keyMask": {
+          "type": "string"
+        },
+        "circuitState": {
+          "type": "string",
+          "enum": ["CLOSED", "HALF_OPEN", "OPEN"]
+        },
+        "latencyMs": {
+          "type": "integer"
+        },
+        "freeTokensQuota": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "providerId",
+        "name",
+        "category",
+        "description",
+        "configured",
+        "circuitState",
+        "latencyMs",
+        "freeTokensQuota",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ComboConfig": {
+      "title": "ComboConfig",
+      "description": "Multi-model failover routing combo synchronized across Android and Web.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "strategy": {
+          "type": "string"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "retryCount": {
+          "type": "integer"
+        },
+        "timeoutMs": {
+          "type": "integer"
+        },
+        "defaultCombo": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "description",
+        "strategy",
+        "targets",
+        "retryCount",
+        "timeoutMs",
+        "defaultCombo",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TelemetryEntry": {
+      "title": "TelemetryEntry",
+      "description": "Live gateway request log recording token savings, latency, and failover state.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "strategy": {
+          "type": "string"
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "latencyMs": {
+          "type": "integer"
+        },
+        "promptTokens": {
+          "type": "integer"
+        },
+        "completionTokens": {
+          "type": "integer"
+        },
+        "savedTokens": {
+          "type": "integer"
+        },
+        "circuitBreaker": {
+          "type": "string",
+          "enum": ["CLOSED", "HALF_OPEN", "OPEN"]
+        },
+        "fallbackTriggered": {
+          "type": "boolean"
+        },
+        "clientAgent": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "endpoint",
+        "model",
+        "provider",
+        "strategy",
+        "statusCode",
+        "latencyMs",
+        "promptTokens",
+        "completionTokens",
+        "savedTokens",
+        "circuitBreaker",
+        "fallbackTriggered",
+        "clientAgent",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user workspace document for OmniRoute settings."
+    },
+    "/users/{userId}/providers/{providerId}": {
+      "schema": {
+        "$ref": "#/entities/ProviderConfig"
+      },
+      "description": "Per-user provider status, masked key indicator, circuit state, and latency."
+    },
+    "/users/{userId}/combos/{comboId}": {
+      "schema": {
+        "$ref": "#/entities/ComboConfig"
+      },
+      "description": "Per-user routing combo chains synchronized between Android and Web."
+    },
+    "/users/{userId}/telemetryLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/TelemetryEntry"
+      },
+      "description": "Per-user request telemetry logs powering live Usage Analytics and Inspector."
+    }
+  }
+}

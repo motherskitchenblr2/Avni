@@ -1,11 +1,12 @@
 package com.example.omniroute
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -14,35 +15,97 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.omniroute.data.repository.OmniRouteRepository
 import com.example.omniroute.ui.NavigationTab
 import com.example.omniroute.ui.OmniRouteViewModel
+import com.example.omniroute.ui.auth.AuthScreen
+import com.example.omniroute.ui.auth.signOutCleanly
 import com.example.omniroute.ui.screens.*
 import com.example.omniroute.ui.theme.*
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: OmniRouteViewModel by viewModels()
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
 
         setContent {
             OmniRouteTheme {
-                OmniRouteApp(viewModel = viewModel)
+                OmniRouteAuthHost()
             }
         }
     }
 }
 
 @Composable
-fun OmniRouteApp(viewModel: OmniRouteViewModel) {
+private fun OmniRouteAuthHost() {
+    val auth = remember { Firebase.auth }
+    var currentUser by remember { mutableStateOf(auth.currentUser) }
+
+    DisposableEffect(auth) {
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUser = firebaseAuth.currentUser
+        }
+        auth.addAuthStateListener(listener)
+        onDispose {
+            auth.removeAuthStateListener(listener)
+        }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen()
+    } else {
+        key(user.uid) {
+            val appContext = LocalContext.current.applicationContext
+            val scope = rememberCoroutineScope()
+            val factory = remember(user.uid) {
+                viewModelFactory {
+                    initializer {
+                        OmniRouteViewModel(OmniRouteRepository(appContext))
+                    }
+                }
+            }
+            val viewModel: OmniRouteViewModel = viewModel(
+                key = user.uid,
+                factory = factory
+            )
+            OmniRouteApp(
+                viewModel = viewModel,
+                userEmail = user.email,
+                onSignOut = {
+                    scope.launch {
+                        viewModel.detachCloudSync()
+                        signOutCleanly(appContext, auth)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun OmniRouteApp(
+    viewModel: OmniRouteViewModel,
+    userEmail: String? = null,
+    onSignOut: () -> Unit = {}
+) {
     val currentTab by viewModel.currentTab.collectAsState()
 
-    // Handle back button smoothly for secondary screens
     if (currentTab != NavigationTab.DASHBOARD) {
         BackHandler {
             if (currentTab == NavigationTab.TRAFFIC) {
@@ -115,6 +178,16 @@ fun OmniRouteApp(viewModel: OmniRouteViewModel) {
                         colors = omniRailColors(),
                         modifier = Modifier.testTag("nav_traffic")
                     )
+                    Spacer(modifier = Modifier.weight(1f))
+                    NavigationRailItem(
+                        selected = false,
+                        onClick = onSignOut,
+                        icon = { Icon(Icons.Default.Logout, contentDescription = "Sign Out") },
+                        label = { Text("Log Out", fontSize = 11.sp) },
+                        colors = omniRailColors(),
+                        modifier = Modifier.testTag("rail_sign_out")
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
 
                 Box(
@@ -125,7 +198,9 @@ fun OmniRouteApp(viewModel: OmniRouteViewModel) {
                 ) {
                     OmniRouteScreenContent(
                         currentTab = currentTab,
-                        viewModel = viewModel
+                        viewModel = viewModel,
+                        userEmail = userEmail,
+                        onSignOut = onSignOut
                     )
                 }
             }
@@ -196,7 +271,9 @@ fun OmniRouteApp(viewModel: OmniRouteViewModel) {
                 ) {
                     OmniRouteScreenContent(
                         currentTab = currentTab,
-                        viewModel = viewModel
+                        viewModel = viewModel,
+                        userEmail = userEmail,
+                        onSignOut = onSignOut
                     )
                 }
             }
@@ -207,13 +284,17 @@ fun OmniRouteApp(viewModel: OmniRouteViewModel) {
 @Composable
 private fun OmniRouteScreenContent(
     currentTab: NavigationTab,
-    viewModel: OmniRouteViewModel
+    viewModel: OmniRouteViewModel,
+    userEmail: String?,
+    onSignOut: () -> Unit
 ) {
     when (currentTab) {
         NavigationTab.DASHBOARD -> DashboardScreen(
             viewModel = viewModel,
             onNavigateToPlayground = { viewModel.setTab(NavigationTab.PLAYGROUND) },
-            onNavigateToUsage = { viewModel.setTab(NavigationTab.USAGE) }
+            onNavigateToUsage = { viewModel.setTab(NavigationTab.USAGE) },
+            userEmail = userEmail,
+            onSignOut = onSignOut
         )
         NavigationTab.USAGE -> UsageDashboardScreen(
             viewModel = viewModel,
