@@ -34,6 +34,9 @@ import com.example.omniroute.ui.theme.*
 fun DashboardScreen(
     viewModel: OmniRouteViewModel,
     onNavigateToPlayground: () -> Unit,
+    onNavigateToUsage: () -> Unit = {},
+    userEmail: String? = null,
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeCombo by viewModel.activeCombo.collectAsState()
@@ -42,6 +45,7 @@ fun DashboardScreen(
     val simulate429 by viewModel.simulate429OnPrimary.collectAsState()
     val compressionEnabled by viewModel.compressionEnabled.collectAsState()
     val telemetryLogs by viewModel.telemetryLogs.collectAsState()
+    val syncState by viewModel.syncState.collectAsState()
 
     val totalSavedTokens = telemetryLogs.sumOf { it.savedTokens }
     val totalRequests = telemetryLogs.size
@@ -86,18 +90,55 @@ fun DashboardScreen(
                     )
                 }
 
-                Surface(
-                    color = OmniSurfaceVariant,
-                    shape = RoundedCornerShape(20.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, OmniBorder)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        color = OmniSurfaceVariant,
+                        shape = RoundedCornerShape(20.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, OmniBorder)
                     ) {
-                        Icon(Icons.Default.Router, contentDescription = null, tint = OmniCyan, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("291 Providers", color = OmniTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.CloudDone,
+                                contentDescription = "Cloud Sync Status",
+                                tint = when (syncState) {
+                                    is com.example.omniroute.data.model.CloudSyncState.Synced -> OmniGreen
+                                    is com.example.omniroute.data.model.CloudSyncState.Connecting -> OmniCyan
+                                    is com.example.omniroute.data.model.CloudSyncState.Error -> OmniYellow
+                                },
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = when (syncState) {
+                                    is com.example.omniroute.data.model.CloudSyncState.Synced -> "Cloud Synced"
+                                    is com.example.omniroute.data.model.CloudSyncState.Connecting -> "Syncing..."
+                                    is com.example.omniroute.data.model.CloudSyncState.Error -> "Offline Cache"
+                                },
+                                color = OmniTextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onSignOut,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("dashboard_sign_out_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Logout,
+                            contentDescription = "Sign out ${userEmail ?: ""}",
+                            tint = OmniTextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
@@ -193,6 +234,68 @@ fun DashboardScreen(
                     subValue = "Sub-second stream",
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+
+        // API Usage Analytics Shortcut Card
+        item {
+            Surface(
+                color = OmniSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    Brush.horizontalGradient(listOf(OmniMagenta.copy(alpha = 0.6f), OmniCyan.copy(alpha = 0.6f)))
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .clickable { onNavigateToUsage() }
+                    .testTag("dashboard_open_usage_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(OmniCyanGlow),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.BarChart,
+                                contentDescription = "API Usage Analytics",
+                                tint = OmniCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                "API Usage & Traffic Analytics",
+                                color = OmniTextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "View token savings trends, provider shares & efficiency rings",
+                                color = OmniTextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = "Open API Usage",
+                        tint = OmniCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 

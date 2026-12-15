@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 
 enum class NavigationTab(val title: String) {
     DASHBOARD("Dashboard"),
+    USAGE("Usage"),
     PROVIDERS("Providers"),
     COMBOS("Combos"),
     PLAYGROUND("Playground"),
@@ -21,7 +22,7 @@ enum class NavigationTab(val title: String) {
 }
 
 class OmniRouteViewModel(
-    private val repository: OmniRouteRepository = OmniRouteRepository()
+    private val repository: OmniRouteRepository
 ) : ViewModel() {
 
     private val _currentTab = MutableStateFlow(NavigationTab.DASHBOARD)
@@ -33,6 +34,10 @@ class OmniRouteViewModel(
     private val _selectedCategory = MutableStateFlow<ProviderCategory?>(null)
     val selectedCategory: StateFlow<ProviderCategory?> = _selectedCategory.asStateFlow()
 
+    private val _usageTimeframe = MutableStateFlow(UsageTimeframe.DAYS_30)
+    val usageTimeframe: StateFlow<UsageTimeframe> = _usageTimeframe.asStateFlow()
+
+    val syncState = repository.syncState
     val providers = repository.providers
     val combos = repository.combos
     val activeCombo = repository.activeCombo
@@ -42,6 +47,18 @@ class OmniRouteViewModel(
     val simulate429OnPrimary = repository.simulate429OnPrimary
     val compressionEnabled = repository.compressionEnabled
     val isGenerating = repository.isGenerating
+
+    val apiUsageSnapshot: StateFlow<ApiUsageSnapshot> = combine(
+        telemetryLogs,
+        providers,
+        _usageTimeframe
+    ) { logs, providerList, timeframe ->
+        buildUsageSnapshot(logs, providerList, timeframe)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        buildUsageSnapshot(emptyList(), emptyList(), UsageTimeframe.DAYS_30)
+    )
 
     val filteredProviders = combine(providers, _providerSearchQuery, _selectedCategory) { list, query, category ->
         list.filter { provider ->
@@ -68,6 +85,10 @@ class OmniRouteViewModel(
 
     fun setTab(tab: NavigationTab) {
         _currentTab.value = tab
+    }
+
+    fun setUsageTimeframe(timeframe: UsageTimeframe) {
+        _usageTimeframe.value = timeframe
     }
 
     fun setProviderSearch(query: String) {
@@ -145,4 +166,358 @@ class OmniRouteViewModel(
     fun selectTelemetry(log: TelemetryLog?) {
         _selectedTelemetry.value = log
     }
+
+    fun detachCloudSync() {
+        repository.close()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        repository.close()
+    }
+
+    private fun buildUsageSnapshot(
+        logs: List<TelemetryLog>,
+        providerList: List<Provider>,
+        timeframe: UsageTimeframe
+    ): ApiUsageSnapshot {
+        val liveSaved = logs.sumOf { it.savedTokens.toLong() }
+        val liveRequests = logs.size
+        val liveGeminiReqs = logs.count { it.provider.contains("Gemini", ignoreCase = true) }
+        val liveMistralReqs = logs.count { it.provider.contains("Mistral", ignoreCase = true) }
+        val liveGroqReqs = logs.count { it.provider.contains("Groq", ignoreCase = true) }
+        val liveDeepSeekReqs = logs.count { it.provider.contains("DeepSeek", ignoreCase = true) }
+
+        val geminiLatency = providerList.find { it.id == "gemini" }?.latencyMs ?: 178
+        val mistralLatency = providerList.find { it.id == "mistral" }?.latencyMs ?: 208
+        val groqLatency = providerList.find { it.id == "groq" }?.latencyMs ?: 94
+        val deepSeekLatency = providerList.find { it.id == "deepseek" }?.latencyMs ?: 312
+
+        return when (timeframe) {
+            UsageTimeframe.DAYS_7 -> {
+                val baseSaved = 3_420_000L + liveSaved
+                val totalReqs = 11_480 + liveRequests
+                val gemReqs = 4_120 + liveGeminiReqs
+                val misReqs = 3_240 + liveMistralReqs
+                val grqReqs = 2_490 + liveGroqReqs
+                val dskReqs = 1_630 + liveDeepSeekReqs
+                val sumReqs = (gemReqs + misReqs + grqReqs + dskReqs).coerceAtLeast(1).toFloat()
+
+                ApiUsageSnapshot(
+                    timeframe = timeframe,
+                    totalTokensSaved = baseSaved,
+                    totalRequests = totalReqs,
+                    estCostSavedUsd = 96.40 + (liveSaved * 0.0000028),
+                    avgCompressionPercent = 88.6f,
+                    freeTierRoutedPercent = 94.8f,
+                    sparklines = listOf(
+                        UsageSparklineMetric(
+                            id = "rtk_savings",
+                            title = "RTK Compression",
+                            footerLabel = "Avg Saved / Req",
+                            footerValue = "298 tok",
+                            deltaText = "3.89%",
+                            isPositiveTrend = true,
+                            points = listOf(58f, 74f, 62f, 48f, 65f, 88f, 78f, 52f, 70f, 84f, 68f, 92f)
+                        ),
+                        UsageSparklineMetric(
+                            id = "free_share",
+                            title = "Free Pool Route",
+                            footerLabel = "Zero-Cost Quota",
+                            footerValue = "94.8%",
+                            deltaText = "1.78%",
+                            isPositiveTrend = true,
+                            points = listOf(72f, 80f, 68f, 64f, 75f, 70f, 62f, 79f, 91f, 84f, 78f, 89f)
+                        ),
+                        UsageSparklineMetric(
+                            id = "latency",
+                            title = "Route Latency",
+                            footerLabel = "Median TTFT",
+                            footerValue = "138 ms",
+                            deltaText = "1.47%",
+                            isPositiveTrend = false,
+                            points = listOf(64f, 52f, 44f, 60f, 78f, 72f, 86f, 69f, 64f, 74f, 81f, 66f)
+                        )
+                    ),
+                    barGroups = listOf(
+                        TokenSavingsBarGroup("Mon–Tue", 84f, 61f, 76f, 940_000L, 3_120),
+                        TokenSavingsBarGroup("Wed–Thu", 68f, 82f, 64f, 1_180_000L, 3_890),
+                        TokenSavingsBarGroup("Fri–Sun", 79f, 67f, 88f, 1_300_000L + liveSaved, 4_470 + liveRequests)
+                    ),
+                    providerShares = listOf(
+                        ProviderTrafficShare(
+                            providerId = "gemini",
+                            providerName = "Google Gemini",
+                            shortCode = "GEM",
+                            requests = gemReqs,
+                            tokensProcessed = 1_480_000L,
+                            tokensSaved = 1_240_000L,
+                            sharePercent = (gemReqs / sumReqs) * 100f,
+                            efficiencyPercent = 91,
+                            avgLatencyMs = geminiLatency,
+                            estCostSavedUsd = 38.20,
+                            insightSummary = "Gemini 2.5 Flash absorbed ${(gemReqs * 100 / sumReqs).toInt()}% of traffic on the 60M free pool with 91% compression efficiency and zero 429 dropouts."
+                        ),
+                        ProviderTrafficShare(
+                            providerId = "mistral",
+                            providerName = "Mistral AI",
+                            shortCode = "MIS",
+                            requests = misReqs,
+                            tokensProcessed = 1_190_000L,
+                            tokensSaved = 995_000L,
+                            sharePercent = (misReqs / sumReqs) * 100f,
+                            efficiencyPercent = 87,
+                            avgLatencyMs = mistralLatency,
+                            estCostSavedUsd = 27.90,
+                            insightSummary = "Mistral Large 3 serves as the primary 1B-token free tier backbone, handling long-context coding and summarization with steady throughput."
+                        ),
+                        ProviderTrafficShare(
+                            providerId = "groq",
+                            providerName = "Groq LPU",
+                            shortCode = "GRQ",
+                            requests = grqReqs,
+                            tokensProcessed = 810_000L,
+                            tokensSaved = 690_000L,
+                            sharePercent = (grqReqs / sumReqs) * 100f,
+                            efficiencyPercent = 69,
+                            avgLatencyMs = groqLatency,
+                            estCostSavedUsd = 18.40,
+                            insightSummary = "Groq LPU delivers ultra-fast sub-100ms burst routing and seamless 429 auto-failover whenever primary free pools hit per-minute RPM caps."
+                        ),
+                        ProviderTrafficShare(
+                            providerId = "deepseek",
+                            providerName = "DeepSeek AI",
+                            shortCode = "DSK",
+                            requests = dskReqs,
+                            tokensProcessed = 620_000L,
+                            tokensSaved = 495_000L,
+                            sharePercent = (dskReqs / sumReqs) * 100f,
+                            efficiencyPercent = 76,
+                            avgLatencyMs = deepSeekLatency,
+                            estCostSavedUsd = 11.90,
+                            insightSummary = "DeepSeek R1 handles specialized multi-step reasoning tasks under Auto-Combo 13-factor scoring while RTK trims redundant reasoning context."
+                        )
+                    ),
+                    overallSummary = "RTK + Caveman compression saved 3.42M tokens over the last 7 days while 94.8% of traffic stayed inside zero-cost free pools with automatic 429 failover."
+                )
+            }
+
+            UsageTimeframe.DAYS_30 -> {
+                val baseSaved = 14_820_000L + liveSaved
+                val totalReqs = 48_920 + liveRequests
+                val gemReqs = 17_610 + liveGeminiReqs
+                val misReqs = 13_700 + liveMistralReqs
+                val grqReqs = 10_270 + liveGroqReqs
+                val dskReqs = 7_340 + liveDeepSeekReqs
+                val sumReqs = (gemReqs + misReqs + grqReqs + dskReqs).coerceAtLeast(1).toFloat()
+
+                ApiUsageSnapshot(
+                    timeframe = timeframe,
+                    totalTokensSaved = baseSaved,
+                    totalRequests = totalReqs,
+                    estCostSavedUsd = 412.60 + (liveSaved * 0.0000028),
+                    avgCompressionPercent = 89.3f,
+                    freeTierRoutedPercent = 94.2f,
+                    sparklines = listOf(
+                        UsageSparklineMetric(
+                            id = "rtk_savings",
+                            title = "RTK Compression",
+                            footerLabel = "Avg Saved / Req",
+                            footerValue = "303 tok",
+                            deltaText = "4.12%",
+                            isPositiveTrend = true,
+                            points = listOf(45f, 82f, 54f, 40f, 62f, 88f, 70f, 44f, 60f, 85f, 76f, 94f)
+                        ),
+                        UsageSparklineMetric(
+                            id = "free_share",
+                            title = "Free Pool Route",
+                            footerLabel = "Zero-Cost Quota",
+                            footerValue = "94.2%",
+                            deltaText = "2.18%",
+                            isPositiveTrend = true,
+                            points = listOf(66f, 78f, 60f, 52f, 68f, 74f, 58f, 82f, 88f, 79f, 85f, 92f)
+                        ),
+                        UsageSparklineMetric(
+                            id = "latency",
+                            title = "Route Latency",
+                            footerLabel = "Median TTFT",
+                            footerValue = "142 ms",
+                            deltaText = "1.84%",
+                            isPositiveTrend = false,
+                            points = listOf(52f, 48f, 62f, 75f, 68f, 84f, 64f, 56f, 70f, 82f, 74f, 61f)
+                        )
+                    ),
+                    barGroups = listOf(
+                        TokenSavingsBarGroup("Oct", 89f, 64f, 79f, 4_540_000L, 14_820),
+                        TokenSavingsBarGroup("Nov", 62f, 86f, 69f, 4_960_000L, 16_410),
+                        TokenSavingsBarGroup("Dec", 77f, 66f, 88f, 5_320_000L + liveSaved, 17_690 + liveRequests)
+                    ),
+                    providerShares = listOf(
+                        ProviderTrafficShare(
+                            providerId = "gemini",
+                            providerName = "Google Gemini",
+                            shortCode = "GEM",
+                            requests = gemReqs,
+                            tokensProcessed = 6_210_000L,
+                            tokensSaved = 5_340_000L,
+                            sharePercent = (gemReqs / sumReqs) * 100f,
+                            efficiencyPercent = 89,
+                            avgLatencyMs = geminiLatency,
+                            estCostSavedUsd = 154.80,
+                            insightSummary = "Google Gemini leads monthly volume at 36% traffic share with an 89% token efficiency score across 1M-context prompts and multimodal payloads."
+                        ),
+                        ProviderTrafficShare(
+                            providerId = "mistral",
+                            providerName = "Mistral AI",
+                            shortCode = "MIS",
+                            requests = misReqs,
+                            tokensProcessed = 4_920_000L,
+                            tokensSaved = 4_180_000L,
+                            sharePercent = (misReqs / sumReqs) * 100f,
+                            efficiencyPercent = 67,
+                            avgLatencyMs = mistralLatency,
+                            estCostSavedUsd = 118.40,
+                            insightSummary = "Mistral Large 3 carries 28% of monthly requests inside its 1B-token free tier pool, keeping paid commercial fallback near zero."
+                        ),
+                        ProviderTrafficShare(
+                            providerId = "groq",
+                            providerName = "Groq LPU",
+                            shortCode = "GRQ",
+                            requests = grqReqs,
+                            tokensProcessed = 3_410_000L,
+                            tokensSaved = 2_980_000L,
+                            sharePercent = (grqReqs / sumReqs) * 100f,
+                            efficiencyPercent = 37,
+                            avgLatencyMs = groqLatency,
+                            estCostSavedUsd = 82.90,
+                            insightSummary = "Groq LPU serves 21% of traffic with 94ms median latency and handles 100% of instant burst failovers during upstream 429 rate-limit windows."
+                        ),
+                        ProviderTrafficShare(
+                            providerId = "deepseek",
+                            providerName = "DeepSeek AI",
+                            shortCode = "DSK",
+                            requests = dskReqs,
+                            tokensProcessed = 2_650_000L,
+                            tokensSaved = 2_320_000L,
+                            sharePercent = (dskReqs / sumReqs) * 100f,
+                            efficiencyPercent = 61,
+                            avgLatencyMs = deepSeekLatency,
+                            estCostSavedUsd = 56.50,
+                            insightSummary = "DeepSeek R1 routes 15% of complex architectural and debugging prompts, saving 2.32M tokens through Caveman prompt compression."
+                        )
+                    ),
+                    overallSummary = "OmniRoute balanced 48.9K requests across 4 primary free pools with 89.3% RTK token compression, avoiding $412.60 in equivalent commercial API spend."
+                )
+            }
+
+            UsageTimeframe.DAYS_90 -> {
+                val baseSaved = 42_650_000L + liveSaved
+                val totalReqs = 138_400 + liveRequests
+                val gemReqs = 48_440 + liveGeminiReqs
+                val misReqs = 41_520 + liveMistralReqs
+                val grqReqs = 29_060 + liveGroqReqs
+                val dskReqs = 19_380 + liveDeepSeekReqs
+                val sumReqs = (gemReqs + misReqs + grqReqs + dskReqs).coerceAtLeast(1).toFloat()
+
+                ApiUsageSnapshot(
+                    timeframe = timeframe,
+                    totalTokensSaved = baseSaved,
+                    totalRequests = totalReqs,
+                    estCostSavedUsd = 1_194.20 + (liveSaved * 0.0000028),
+                    avgCompressionPercent = 90.1f,
+                    freeTierRoutedPercent = 95.6f,
+                    sparklines = listOf(
+                        UsageSparklineMetric(
+                            id = "rtk_savings",
+                            title = "RTK Compression",
+                            footerLabel = "Avg Saved / Req",
+                            footerValue = "308 tok",
+                            deltaText = "6.45%",
+                            isPositiveTrend = true,
+                            points = listOf(42f, 58f, 64f, 60f, 71f, 76f, 82f, 79f, 86f, 88f, 91f, 95f)
+                        ),
+                        UsageSparklineMetric(
+                            id = "free_share",
+                            title = "Free Pool Route",
+                            footerLabel = "Zero-Cost Quota",
+                            footerValue = "95.6%",
+                            deltaText = "3.42%",
+                            isPositiveTrend = true,
+                            points = listOf(68f, 72f, 70f, 76f, 80f, 78f, 84f, 88f, 86f, 92f, 94f, 96f)
+                        ),
+                        UsageSparklineMetric(
+                            id = "latency",
+                            title = "Route Latency",
+                            footerLabel = "Median TTFT",
+                            footerValue = "146 ms",
+                            deltaText = "2.91%",
+                            isPositiveTrend = false,
+                            points = listOf(84f, 78f, 72f, 76f, 68f, 64f, 70f, 62f, 58f, 60f, 54f, 52f)
+                        )
+                    ),
+                    barGroups = listOf(
+                        TokenSavingsBarGroup("Q1 M1", 81f, 62f, 74f, 12_900_000L, 42_100),
+                        TokenSavingsBarGroup("Q1 M2", 86f, 74f, 83f, 14_350_000L, 46_800),
+                        TokenSavingsBarGroup("Q1 M3", 91f, 79f, 94f, 15_400_000L + liveSaved, 49_500 + liveRequests)
+                    ),
+                    providerShares = listOf(
+                        ProviderTrafficShare(
+                            providerId = "gemini",
+                            providerName = "Google Gemini",
+                            shortCode = "GEM",
+                            requests = gemReqs,
+                            tokensProcessed = 18_420_000L,
+                            tokensSaved = 15_890_000L,
+                            sharePercent = (gemReqs / sumReqs) * 100f,
+                            efficiencyPercent = 93,
+                            avgLatencyMs = geminiLatency,
+                            estCostSavedUsd = 442.10,
+                            insightSummary = "Quarterly leader with 35% of routed traffic and 93% sustained compression efficiency across high-context developer sessions."
+                        ),
+                        ProviderTrafficShare(
+                            providerId = "mistral",
+                            providerName = "Mistral AI",
+                            shortCode = "MIS",
+                            requests = misReqs,
+                            tokensProcessed = 14_980_000L,
+                            tokensSaved = 12_740_000L,
+                            sharePercent = (misReqs / sumReqs) * 100f,
+                            efficiencyPercent = 78,
+                            avgLatencyMs = mistralLatency,
+                            estCostSavedUsd = 358.50,
+                            insightSummary = "Mistral's 1B/mo free pool absorbed 30% of quarterly volume with high reliability and zero billing overhead."
+                        ),
+                        ProviderTrafficShare(
+                            providerId = "groq",
+                            providerName = "Groq LPU",
+                            shortCode = "GRQ",
+                            requests = grqReqs,
+                            tokensProcessed = 9_840_000L,
+                            tokensSaved = 8_310_000L,
+                            sharePercent = (grqReqs / sumReqs) * 100f,
+                            efficiencyPercent = 54,
+                            avgLatencyMs = groqLatency,
+                            estCostSavedUsd = 234.80,
+                            insightSummary = "Groq LPU served 21% of quarterly bursts at 380+ tok/s, absorbing all temporary rate-limit spikes cleanly."
+                        ),
+                        ProviderTrafficShare(
+                            providerId = "deepseek",
+                            providerName = "DeepSeek AI",
+                            shortCode = "DSK",
+                            requests = dskReqs,
+                            tokensProcessed = 6_910_000L,
+                            tokensSaved = 5_710_000L,
+                            sharePercent = (dskReqs / sumReqs) * 100f,
+                            efficiencyPercent = 72,
+                            avgLatencyMs = deepSeekLatency,
+                            estCostSavedUsd = 158.80,
+                            insightSummary = "DeepSeek R1 handled 14% of deep reasoning queries over the quarter with strong cache reuse and minimal token overhead."
+                        )
+                    ),
+                    overallSummary = "Over the last 90 days, OmniRoute compressed 42.65M tokens (90.1% avg) across 138.4K requests—saving an estimated $1,194.20 with 95.6% free-tier routing."
+                )
+            }
+        }
+    }
 }
+

@@ -1,0 +1,183 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny catch-all for zero-trust security
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Auth & Validation Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && !id.matches('.*[/\\\\].*');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidCircuitState(state) {
+      return state in ['CLOSED', 'HALF_OPEN', 'OPEN'];
+    }
+
+    function isValidProviderCategory(cat) {
+      return cat in ['FREE_TIER', 'COMMERCIAL', 'OPEN_SOURCE', 'LOCAL'];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasOnly([
+               'userId', 'displayName', 'email', 'activeComboId',
+               'compressionEnabled', 'simulate429', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+             data.activeComboId is string && data.activeComboId.size() >= 1 && data.activeComboId.size() <= 128 &&
+             data.compressionEnabled is bool &&
+             data.simulate429 is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidProviderConfig(data, userId, providerId) {
+      return data.keys().hasOnly([
+               'userId', 'providerId', 'name', 'category', 'description',
+               'configured', 'keyMask', 'circuitState', 'latencyMs',
+               'freeTokensQuota', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId == userId &&
+             data.providerId == providerId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             isValidProviderCategory(data.category) &&
+             data.description is string && data.description.size() <= 300 &&
+             data.configured is bool &&
+             (!('keyMask' in data) || (data.keyMask is string && data.keyMask.size() <= 64)) &&
+             isValidCircuitState(data.circuitState) &&
+             data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 60000 &&
+             data.freeTokensQuota is string && data.freeTokensQuota.size() <= 100 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidComboConfig(data, userId) {
+      return data.keys().hasOnly([
+               'userId', 'name', 'description', 'strategy', 'targets',
+               'retryCount', 'timeoutMs', 'defaultCombo', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.description is string && data.description.size() <= 300 &&
+             data.strategy is string && data.strategy.size() >= 1 && data.strategy.size() <= 64 &&
+             data.targets is list && data.targets.size() >= 1 && data.targets.size() <= 10 &&
+             data.retryCount is int && data.retryCount >= 0 && data.retryCount <= 10 &&
+             data.timeoutMs is int && data.timeoutMs >= 1000 && data.timeoutMs <= 120000 &&
+             data.defaultCombo is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTelemetryEntry(data, userId) {
+      return data.keys().hasOnly([
+               'userId', 'endpoint', 'model', 'provider', 'strategy',
+               'statusCode', 'latencyMs', 'promptTokens', 'completionTokens',
+               'savedTokens', 'circuitBreaker', 'fallbackTriggered',
+               'clientAgent', 'createdAt'
+             ]) &&
+             data.userId == userId &&
+             data.endpoint is string && data.endpoint.size() >= 1 && data.endpoint.size() <= 128 &&
+             data.model is string && data.model.size() >= 1 && data.model.size() <= 128 &&
+             data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 100 &&
+             data.strategy is string && data.strategy.size() >= 1 && data.strategy.size() <= 64 &&
+             data.statusCode is int && data.statusCode >= 100 && data.statusCode <= 599 &&
+             data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 120000 &&
+             data.promptTokens is int && data.promptTokens >= 0 && data.promptTokens <= 2000000 &&
+             data.completionTokens is int && data.completionTokens >= 0 && data.completionTokens <= 2000000 &&
+             data.savedTokens is int && data.savedTokens >= 0 && data.savedTokens <= 2000000 &&
+             isValidCircuitState(data.circuitBreaker) &&
+             data.fallbackTriggered is bool &&
+             data.clientAgent is string && data.clientAgent.size() >= 1 && data.clientAgent.size() <= 100 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // -------------------------------------------------------------------------
+    // User Workspace Root (No top-level list to prevent user enumeration)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(request.resource.data, userId);
+      allow update: if isOwner(userId) &&
+                       isValidUserProfile(request.resource.data, userId) &&
+                       request.resource.data.userId == resource.data.userId &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                         'displayName', 'email', 'activeComboId',
+                         'compressionEnabled', 'simulate429', 'updatedAt'
+                       ]);
+      allow delete: if isOwner(userId);
+
+      // -----------------------------------------------------------------------
+      // Per-user Provider Configs
+      // -----------------------------------------------------------------------
+      match /providers/{providerId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(providerId) &&
+                         isValidProviderConfig(request.resource.data, userId, providerId);
+        allow update: if isOwner(userId) &&
+                         isValidProviderConfig(request.resource.data, userId, providerId) &&
+                         request.resource.data.userId == resource.data.userId &&
+                         request.resource.data.providerId == resource.data.providerId &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'name', 'category', 'description', 'configured',
+                           'keyMask', 'circuitState', 'latencyMs', 'freeTokensQuota', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Per-user Model Combos
+      // -----------------------------------------------------------------------
+      match /combos/{comboId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(comboId) &&
+                         isValidComboConfig(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidComboConfig(request.resource.data, userId) &&
+                         request.resource.data.userId == resource.data.userId &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'name', 'description', 'strategy', 'targets',
+                           'retryCount', 'timeoutMs', 'defaultCombo', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Per-user Telemetry Logs (append + read + delete)
+      // -----------------------------------------------------------------------
+      match /telemetryLogs/{logId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         isValidTelemetryEntry(request.resource.data, userId);
+        allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+    }
+  }
+}
