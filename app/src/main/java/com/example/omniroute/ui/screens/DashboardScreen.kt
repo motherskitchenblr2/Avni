@@ -1,6 +1,7 @@
 package com.example.omniroute.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.omniroute.data.model.*
 import com.example.omniroute.data.model.CircuitState
 import com.example.omniroute.ui.OmniRouteViewModel
 import com.example.omniroute.ui.components.CircuitBadge
@@ -163,6 +165,14 @@ fun DashboardScreen(
                     }
                 }
             }
+        }
+
+        // Latency Threshold Alert Banner
+        item {
+            LatencyThresholdAlertBanner(
+                providers = providers,
+                onResetCircuits = { viewModel.resetCircuitBreakers() }
+            )
         }
 
         // Free Tokens Budget Card
@@ -530,6 +540,111 @@ fun DashboardScreen(
                         trackColor = OmniSurfaceVariant
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LatencyThresholdAlertBanner(
+    providers: List<Provider>,
+    onResetCircuits: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var thresholdMs by remember { mutableFloatStateOf(500f) }
+    val slowProviders = remember(providers, thresholdMs) {
+        providers.filter { it.latencyMs > thresholdMs }
+    }
+    var dismissed by remember { mutableStateOf(false) }
+
+    if (slowProviders.isNotEmpty() && !dismissed) {
+        Surface(
+            color = OmniYellow.copy(alpha = 0.15f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, OmniYellow.copy(alpha = 0.6f)),
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag("latency_threshold_alert_banner")
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.WarningAmber,
+                            contentDescription = "Latency Alert",
+                            tint = OmniYellow,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "Latency Threshold Alert",
+                            color = OmniTextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    IconButton(
+                        onClick = { dismissed = true },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Dismiss alert",
+                            tint = OmniTextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                val names = slowProviders.joinToString(", ") { "${it.name} (${it.latencyMs}ms)" }
+                Text(
+                    "Active provider(s) $names exceed the ${thresholdMs.toInt()}ms latency threshold.",
+                    color = OmniTextSecondary,
+                    fontSize = 12.sp
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Threshold: ${thresholdMs.toInt()} ms",
+                        color = OmniCyan,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                    OutlinedButton(
+                        onClick = onResetCircuits,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = OmniYellow),
+                        border = BorderStroke(1.dp, OmniYellow.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 32.dp)
+                    ) {
+                        Text("Auto-Failover Fastlane", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Slider(
+                    value = thresholdMs,
+                    onValueChange = { thresholdMs = it },
+                    valueRange = 200f..1000f,
+                    steps = 16,
+                    colors = SliderDefaults.colors(
+                        thumbColor = OmniYellow,
+                        activeTrackColor = OmniYellow,
+                        inactiveTrackColor = OmniSurfaceVariant
+                    ),
+                    modifier = Modifier.testTag("latency_threshold_slider")
+                )
             }
         }
     }

@@ -496,3 +496,31 @@ export function buildRawTelemetryCsv(logs: TelemetryEntry[]): string {
 
   return `${lines.join("\n")}\n`;
 }
+
+export function getUsageJsonFilename(timeframe: UsageTimeframe): string {
+  const slug = timeframe === "DAYS_7" ? "7d" : timeframe === "DAYS_90" ? "90d" : "30d";
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  return `omniroute-usage-${slug}-${dateStamp}.json`;
+}
+
+export function buildUsageJson(
+  snapshot: UsageSnapshot,
+  logs: TelemetryEntry[],
+  providers: ProviderConfig[]
+): string {
+  const payload = {
+    exportedAtUtc: new Date().toISOString(),
+    timeframe: snapshot.timeframe,
+    summary: {
+      totalTokensSaved: snapshot.totalTokensSaved,
+      totalRequests: snapshot.totalRequests,
+      estCostSavedUsd: snapshot.estCostSavedUsd,
+      freeTierRoutedPercent: snapshot.freeTierRoutedPercent,
+    },
+    providerShares: snapshot.providerShares,
+    providerPerformance: snapshot.providerPerformance,
+    barGroups: snapshot.barGroups,
+    telemetryLogs: logs,
+  };
+  return JSON.stringify(payload, null, 2);
+}

@@ -291,6 +291,74 @@ class OmniRouteViewModel(
         return sb.toString()
     }
 
+    private val _isWebSocketConnected = MutableStateFlow(true)
+    val isWebSocketConnected: StateFlow<Boolean> = _isWebSocketConnected.asStateFlow()
+
+    private val _webSocketLatencyMs = MutableStateFlow(14)
+    val webSocketLatencyMs: StateFlow<Int> = _webSocketLatencyMs.asStateFlow()
+
+    private val _livePacketStreamEnabled = MutableStateFlow(true)
+    val livePacketStreamEnabled: StateFlow<Boolean> = _livePacketStreamEnabled.asStateFlow()
+
+    fun toggleLivePacketStream() {
+        _livePacketStreamEnabled.value = !_livePacketStreamEnabled.value
+    }
+
+    fun suggestedUsageJsonFilename(): String {
+        val tfSlug = when (_usageTimeframe.value) {
+            UsageTimeframe.DAYS_7 -> "7d"
+            UsageTimeframe.DAYS_30 -> "30d"
+            UsageTimeframe.DAYS_90 -> "90d"
+        }
+        val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        return "omniroute-usage-backup-$tfSlug-$dateStamp.json"
+    }
+
+    fun buildUsageJsonContent(): String {
+        val snapshot = apiUsageSnapshot.value
+        val logs = telemetryLogs.value
+        val isoFormatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val sb = StringBuilder()
+        sb.appendLine("{")
+        sb.appendLine("  \"exportedAtUtc\": \"${isoFormatter.format(Date())}\",")
+        sb.appendLine("  \"timeframe\": \"${snapshot.timeframe.name}\",")
+        sb.appendLine("  \"summary\": {")
+        sb.appendLine("    \"totalTokensSaved\": ${snapshot.totalTokensSaved},")
+        sb.appendLine("    \"totalRequests\": ${snapshot.totalRequests},")
+        sb.appendLine("    \"estCostSavedUsd\": ${String.format(Locale.US, "%.2f", snapshot.estCostSavedUsd)},")
+        sb.appendLine("    \"avgCompressionPercent\": ${snapshot.avgCompressionPercent},")
+        sb.appendLine("    \"freeTierRoutedPercent\": ${snapshot.freeTierRoutedPercent}")
+        sb.appendLine("  },")
+        sb.appendLine("  \"providerShares\": [")
+        snapshot.providerShares.forEachIndexed { idx, share ->
+            sb.appendLine("    {")
+            sb.appendLine("      \"providerId\": \"${share.providerId}\",")
+            sb.appendLine("      \"providerName\": \"${share.providerName}\",")
+            sb.appendLine("      \"requests\": ${share.requests},")
+            sb.appendLine("      \"tokensSaved\": ${share.tokensSaved},")
+            sb.appendLine("      \"sharePercent\": ${share.sharePercent},")
+            sb.appendLine("      \"avgLatencyMs\": ${share.avgLatencyMs}")
+            sb.appendLine("    }${if (idx < snapshot.providerShares.lastIndex) "," else ""}")
+        }
+        sb.appendLine("  ],")
+        sb.appendLine("  \"telemetryLogs\": [")
+        logs.forEachIndexed { idx, log ->
+            sb.appendLine("    {")
+            sb.appendLine("      \"id\": \"${log.id}\",")
+            sb.appendLine("      \"provider\": \"${log.provider}\",")
+            sb.appendLine("      \"model\": \"${log.model}\",")
+            sb.appendLine("      \"statusCode\": ${log.statusCode},")
+            sb.appendLine("      \"latencyMs\": ${log.latencyMs},")
+            sb.appendLine("      \"savedTokens\": ${log.savedTokens}")
+            sb.appendLine("    }${if (idx < logs.lastIndex) "," else ""}")
+        }
+        sb.appendLine("  ]")
+        sb.appendLine("}")
+        return sb.toString()
+    }
+
     fun suggestedRawTelemetryCsvFilename(): String {
         val dateStamp = SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.US).format(Date())
         return "omniroute-raw-telemetry-$dateStamp.csv"

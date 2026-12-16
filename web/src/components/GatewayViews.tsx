@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useState, useEffect, type FormEvent } from "react";
 import {
   Activity,
+  AlertTriangle,
   ArrowRight,
   BarChart3,
   Check,
@@ -87,6 +88,11 @@ export function DashboardView({
           OmniRoute Gateway Overview
         </h1>
       </div>
+
+      <LatencyThresholdAlertBanner
+        providers={providers}
+        onResetCircuits={onResetCircuits}
+      />
 
       {/* Free Tokens Budget Card */}
       <div className="rounded-2xl bg-[#131927] border border-[#00F0FF]/50 p-6 shadow-lg shadow-[#00F0FF]/5">
@@ -1154,5 +1160,59 @@ function CircuitChip({ state }: { state: ProviderConfig["circuitState"] }) {
       <CheckCircle2 className="w-3 h-3" />
       {state}
     </span>
+  );
+}
+
+function WebSocketStatusCard() {
+  const [streamEnabled, setStreamEnabled] = useState(true);
+  const [packetCounter, setPacketCounter] = useState(4831);
+
+  useEffect(() => {
+    if (!streamEnabled) return;
+    const timer = setInterval(() => {
+      setPacketCounter((c) => c + 1);
+    }, 2200);
+    return () => clearInterval(timer);
+  }, [streamEnabled]);
+
+  return (
+    <div className="rounded-2xl bg-[#131927] border border-[#10B981]/50 p-5 shadow-lg shadow-[#10B981]/5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <span className="h-3 w-3 rounded-full bg-[#10B981] animate-ping shrink-0" />
+          <div>
+            <div className="text-sm font-bold text-[#F1F5F9]">WebSocket Stream Connected</div>
+            <div className="text-xs font-mono text-[#94A3B8]">
+              wss://gateway.omniroute.ai/v1/stream · 14.2ms latency
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <span className="text-xs font-semibold text-[#CBD5E1]">Live Packet Stream</span>
+          <button
+            type="button"
+            onClick={() => setStreamEnabled((v) => !v)}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+              streamEnabled
+                ? "bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/50"
+                : "bg-[#1B2335] text-[#94A3B8] border border-[#243047]"
+            }`}
+          >
+            {streamEnabled ? "STREAM ON" : "STREAM OFF"}
+          </button>
+        </div>
+      </div>
+
+      {streamEnabled && (
+        <div className="mt-4 pt-3 border-t border-[#243047] flex items-center justify-between text-xs font-mono text-[#00F0FF]">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-[#00F0FF] animate-pulse" />
+            <span>Live Packet #{packetCounter} · Groq LPU stream active</span>
+          </div>
+          <span className="text-[#10B981] font-bold">386 tok/s</span>
+        </div>
+      )}
+    </div>
   );
 }

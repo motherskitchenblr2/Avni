@@ -192,6 +192,11 @@ fun UsageDashboardScreen(
                 )
             }
 
+            // 3c. Cost Estimation Tool & ROI Projection
+            item {
+                CostEstimationCard()
+            }
+
             // 4. Provider Efficiency Rate (2x2 Donuts) + Overall Distribution (Rose Pie + Summary)
             item {
                 if (isWide) {
@@ -1524,5 +1529,178 @@ private fun formatCompactCount(value: Long): String {
         value >= 1_000_000L -> String.format(Locale.US, "%.2fM", value / 1_000_000.0)
         value >= 1_000L -> String.format(Locale.US, "%.1fK", value / 1_000.0)
         else -> value.toString()
+    }
+}
+
+@Composable
+private fun CostEstimationCard(modifier: Modifier = Modifier) {
+    var projectedTokens by remember { mutableFloatStateOf(5_000_000f) }
+    var selectedTierIndex by remember { mutableIntStateOf(0) }
+    val pricingTiers = listOf(
+        Triple("Commercial GPT-4 / Claude Tier", 0.03f, "High-end proprietary reasoning models"),
+        Triple("Standard Flash Tier", 0.005f, "Standard production assistant models"),
+        Triple("Open-Source / LPU Tier", 0.0015f, "Cost-efficient open weights & Groq")
+    )
+    val currentTier = pricingTiers[selectedTierIndex]
+    val costWithoutOmni = (projectedTokens / 1000f) * currentTier.second
+    val costWithOmni = costWithoutOmni * (1f - 0.893f) * 0.05f
+    val monthlySavings = (costWithoutOmni - costWithOmni).coerceAtLeast(0f)
+
+    OmniCard(modifier = modifier, borderColor = OmniGreen) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    "Cost Estimation Tool",
+                    color = OmniTextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "Projected monthly spend based on pricing tiers & RTK compression",
+                    color = OmniTextMuted,
+                    fontSize = 11.sp
+                )
+            }
+            Surface(
+                color = OmniGreen.copy(alpha = 0.15f),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    "ROI Optimizer",
+                    color = OmniGreen,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            pricingTiers.forEachIndexed { idx, tier ->
+                val selected = idx == selectedTierIndex
+                Surface(
+                    color = if (selected) OmniSurfaceElevated else OmniCardDeep,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (selected) OmniGreen else OmniBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { selectedTierIndex = idx }
+                        .testTag("cost_tier_$idx")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            tier.first.substringBefore(" "),
+                            color = if (selected) OmniGreen else OmniTextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "$${String.format(Locale.US, "%.3f", tier.second)}/1k",
+                            color = OmniTextMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Projected Monthly Volume", color = OmniTextSecondary, fontSize = 12.sp)
+                Text(
+                    formatCompactCount(projectedTokens.toLong()) + " tokens",
+                    color = OmniCyan,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Slider(
+                value = projectedTokens,
+                onValueChange = { projectedTokens = it },
+                valueRange = 500_000f..50_000_000f,
+                steps = 49,
+                colors = SliderDefaults.colors(
+                    thumbColor = OmniCyan,
+                    activeTrackColor = OmniCyan,
+                    inactiveTrackColor = OmniSurfaceVariant
+                ),
+                modifier = Modifier.testTag("cost_projection_slider")
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        HorizontalDivider(color = OmniBorder)
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                color = OmniCardDeep,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, OmniRed.copy(alpha = 0.4f)),
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text("Without OmniRoute", color = OmniTextMuted, fontSize = 11.sp)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        String.format(Locale.US, "$%.2f", costWithoutOmni),
+                        color = OmniRed,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text("Standard API billing", color = OmniTextMuted, fontSize = 9.sp)
+                }
+            }
+
+            Surface(
+                color = OmniCardDeep,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, OmniGreen.copy(alpha = 0.6f)),
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text("With OmniRoute RTK", color = OmniTextMuted, fontSize = 11.sp)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        String.format(Locale.US, "$%.2f", costWithOmni),
+                        color = OmniGreen,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        String.format(Locale.US, "Save $%.2f/mo", monthlySavings),
+                        color = OmniCyan,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
     }
 }

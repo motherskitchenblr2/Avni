@@ -32,6 +32,7 @@ export function UsageDashboardView({
   const [sortByLatency, setSortByLatency] = useState(false);
   const [selectedPerfIdx, setSelectedPerfIdx] = useState(0);
   const [csvExported, setCsvExported] = useState(false);
+  const [jsonExported, setJsonExported] = useState(false);
 
   const snapshot = useMemo(
     () => buildUsageSnapshot(logs, providers, timeframe),
@@ -71,6 +72,21 @@ export function UsageDashboardView({
     URL.revokeObjectURL(url);
     setCsvExported(true);
     window.setTimeout(() => setCsvExported(false), 2600);
+  }
+
+  function handleExportJson() {
+    const json = buildUsageJson(snapshot, logs, providers);
+    const blob = new Blob([json], { type: "application/json;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = getUsageJsonFilename(timeframe);
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    setJsonExported(true);
+    window.setTimeout(() => setJsonExported(false), 2600);
   }
 
   return (
@@ -125,6 +141,19 @@ export function UsageDashboardView({
           >
             {csvExported ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
             {csvExported ? "CSV Exported" : "Export CSV"}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+              jsonExported
+                ? "bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]"
+                : "bg-[#10B981]/15 hover:bg-[#10B981]/25 border-[#10B981]/50 text-[#10B981]"
+            }`}
+          >
+            {jsonExported ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+            {jsonExported ? "JSON Exported" : "Export JSON"}
           </button>
 
           <button
@@ -506,6 +535,9 @@ export function UsageDashboardView({
         </div>
       </div>
 
+      {/* Cost Estimation Tool & ROI Projection */}
+      <CostEstimationCard />
+
       {/* Recent Routed Activities synced from Firestore */}
       <div className="rounded-2xl bg-[#131927] border border-[#243047] p-5">
         <div className="flex items-center justify-between mb-3">
@@ -576,5 +608,93 @@ function LegendDot({ color, label }: { color: string; label: string }) {
       <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
       {label}
     </span>
+  );
+}
+
+function CostEstimationCard() {
+  const [projectedTokens, setProjectedTokens] = useState(5_000_000);
+  const [tierIdx, setTierIdx] = useState(0);
+  const pricingTiers = [
+    { label: "Commercial GPT-4 / Claude", pricePer1k: 0.03, desc: "High-end reasoning" },
+    { label: "Standard Flash Tier", pricePer1k: 0.005, desc: "Standard production" },
+    { label: "Open-Source / LPU Tier", pricePer1k: 0.0015, desc: "Groq & open weights" },
+  ];
+  const tier = pricingTiers[tierIdx];
+  const costWithoutOmni = (projectedTokens / 1000) * tier.pricePer1k;
+  const costWithOmni = costWithoutOmni * (1 - 0.893) * 0.05;
+  const monthlySavings = Math.max(0, costWithoutOmni - costWithOmni);
+
+  return (
+    <div className="rounded-2xl bg-[#131927] border border-[#10B981]/50 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+        <div>
+          <h2 className="text-base font-bold text-[#F1F5F9]">Cost Estimation Tool</h2>
+          <p className="text-xs text-[#64748B]">
+            Projected monthly spend based on pricing tiers &amp; RTK compression
+          </p>
+        </div>
+        <span className="px-2.5 py-1 rounded-lg bg-[#10B981]/15 text-[#10B981] text-xs font-bold">
+          ROI Optimizer
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mb-4">
+        {pricingTiers.map((t, idx) => {
+          const selected = idx === tierIdx;
+          return (
+            <button
+              key={t.label}
+              type="button"
+              onClick={() => setTierIdx(idx)}
+              className={`text-left rounded-xl p-3 border transition cursor-pointer ${
+                selected ? "bg-[#1B2335] border-[#10B981]" : "bg-[#0E1320] border-[#243047]"
+              }`}
+            >
+              <div className="text-xs font-bold text-[#F1F5F9]">{t.label}</div>
+              <div className="text-[11px] font-mono text-[#10B981] mt-0.5">
+                ${t.pricePer1k.toFixed(3)}/1k
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="space-y-2 mb-4">
+        <div className="flex justify-between text-xs">
+          <span className="text-[#94A3B8]">Projected Monthly Volume</span>
+          <span className="font-mono font-bold text-[#00F0FF]">
+            {formatCompact(projectedTokens)} tokens
+          </span>
+        </div>
+        <input
+          type="range"
+          min={500_000}
+          max={50_000_000}
+          step={500_000}
+          value={projectedTokens}
+          onChange={(e) => setProjectedTokens(Number(e.target.value))}
+          className="w-full accent-[#00F0FF] cursor-pointer"
+        />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-[#243047]">
+        <div className="rounded-xl bg-[#0E1320] border border-[#EF4444]/40 p-3.5">
+          <div className="text-xs text-[#94A3B8]">Without OmniRoute</div>
+          <div className="text-xl font-extrabold font-mono text-[#EF4444] mt-0.5">
+            ${costWithoutOmni.toFixed(2)}
+          </div>
+          <div className="text-[10px] text-[#64748B]">Standard commercial API spend</div>
+        </div>
+        <div className="rounded-xl bg-[#0E1320] border border-[#10B981]/50 p-3.5">
+          <div className="text-xs text-[#94A3B8]">With OmniRoute RTK</div>
+          <div className="text-xl font-extrabold font-mono text-[#10B981] mt-0.5">
+            ${costWithOmni.toFixed(2)}
+          </div>
+          <div className="text-[10px] font-mono font-bold text-[#00F0FF]">
+            Save ${monthlySavings.toFixed(2)}/mo
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
