@@ -1,13 +1,20 @@
 import { useMemo, useState } from "react";
-import { ArrowDownRight, ArrowRight, ArrowUpRight, ReceiptText } from "lucide-react";
+import { ArrowDownRight, ArrowRight, ArrowUpRight, Check, Download, ReceiptText } from "lucide-react";
 import type { ProviderConfig, TelemetryEntry, UsageTimeframe } from "../types/omniroute";
-import { buildUsageSnapshot, formatCompact } from "../lib/usageAnalytics";
+import {
+  buildUsageCsv,
+  buildUsageSnapshot,
+  formatCompact,
+  getUsageCsvFilename,
+} from "../lib/usageAnalytics";
 import {
   AreaSparklineSvg,
   EfficiencyDonutSvg,
   GroupedGradientBarSvg,
+  ProviderLatencyThroughputSvg,
   VariableRadiusRosePieSvg,
 } from "./UsageCharts";
+import { useCountUp } from "../hooks/useCountUp";
 
 export function UsageDashboardView({
   logs,
@@ -22,15 +29,49 @@ export function UsageDashboardView({
   const [selectedBarIdx, setSelectedBarIdx] = useState(2);
   const [selectedProviderIdx, setSelectedProviderIdx] = useState<number>(-1);
   const [showLatency, setShowLatency] = useState(false);
+  const [sortByLatency, setSortByLatency] = useState(false);
+  const [selectedPerfIdx, setSelectedPerfIdx] = useState(0);
+  const [csvExported, setCsvExported] = useState(false);
 
   const snapshot = useMemo(
     () => buildUsageSnapshot(logs, providers, timeframe),
     [logs, providers, timeframe]
   );
 
+  const animatedTokensSaved = useCountUp(snapshot.totalTokensSaved, 900);
+  const animatedEstCostSaved = useCountUp(snapshot.estCostSavedUsd, 900);
+  const animatedTotalRequests = useCountUp(snapshot.totalRequests, 900);
+  const animatedFreeTierPercent = useCountUp(snapshot.freeTierRoutedPercent, 900);
+
+  const sortedPerformance = useMemo(() => {
+    const copy = [...snapshot.providerPerformance];
+    return sortByLatency
+      ? copy.sort((a, b) => a.latencyMs - b.latencyMs)
+      : copy.sort((a, b) => b.throughputTps - a.throughputTps);
+  }, [snapshot.providerPerformance, sortByLatency]);
+
+  const focusedPerf =
+    sortedPerformance[Math.min(selectedPerfIdx, Math.max(0, sortedPerformance.length - 1))] ??
+    null;
+
   const selectedGroup = snapshot.barGroups[selectedBarIdx] ?? snapshot.barGroups[0];
   const focusedProvider =
     selectedProviderIdx >= 0 ? snapshot.providerShares[selectedProviderIdx] : null;
+
+  function handleExportCsv() {
+    const csv = buildUsageCsv(snapshot, logs, providers);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = getUsageCsvFilename(timeframe);
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    setCsvExported(true);
+    window.setTimeout(() => setCsvExported(false), 2600);
+  }
 
   return (
     <div className="space-y-6">
@@ -75,10 +116,23 @@ export function UsageDashboardView({
 
           <button
             type="button"
-            onClick={onOpenInspector}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#131927] hover:bg-[#1B2335] border border-[#243047] text-xs font-semibold text-[#00F0FF] cursor-pointer"
+            onClick={handleExportCsv}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+              csvExported
+                ? "bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]"
+                : "bg-[#00F0FF]/15 hover:bg-[#00F0FF]/25 border-[#00F0FF]/50 text-[#00F0FF]"
+            }`}
           >
-            <ReceiptText className="w-4 h-4" />
+            {csvExported ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+            {csvExported ? "CSV Exported" : "Export CSV"}
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenInspector}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#131927] hover:bg-[#1B2335] border border-[#243047] text-xs font-semibold text-[#CBD5E1] cursor-pointer"
+          >
+            <ReceiptText className="w-4 h-4 text-[#00F0FF]" />
             Live Logs
           </button>
         </div>
@@ -89,20 +143,20 @@ export function UsageDashboardView({
         <div className="rounded-2xl bg-[#131927] border border-[#00F0FF]/40 p-5">
           <div className="text-xs font-medium text-[#94A3B8]">Tokens Saved</div>
           <div className="text-3xl font-extrabold font-mono text-[#F1F5F9] mt-1">
-            {formatCompact(snapshot.totalTokensSaved)}
+            {formatCompact(Math.round(animatedTokensSaved))}
           </div>
           <div className="text-xs font-mono font-semibold text-[#10B981] mt-1">
-            ${snapshot.estCostSavedUsd.toFixed(2)} est. commercial spend avoided
+            ${animatedEstCostSaved.toFixed(2)} est. commercial spend avoided
           </div>
         </div>
 
         <div className="rounded-2xl bg-[#131927] border border-[#243047] p-5">
           <div className="text-xs font-medium text-[#94A3B8]">Routed Requests</div>
           <div className="text-3xl font-extrabold font-mono text-[#F1F5F9] mt-1">
-            {formatCompact(snapshot.totalRequests)}
+            {formatCompact(Math.round(animatedTotalRequests))}
           </div>
           <div className="text-xs font-mono font-semibold text-[#00F0FF] mt-1">
-            {snapshot.freeTierRoutedPercent.toFixed(1)}% zero-cost free-tier routed
+            {animatedFreeTierPercent.toFixed(1)}% zero-cost free-tier routed
           </div>
         </div>
       </div>
@@ -262,6 +316,85 @@ export function UsageDashboardView({
           </div>
         </div>
       </div>
+
+      {/* Latency vs. Throughput Breakdown across Active LLM Providers */}
+      {sortedPerformance.length > 0 && (
+        <div className="rounded-2xl bg-[#131927] border border-[#243047] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <div>
+              <h2 className="text-base font-bold text-[#F1F5F9]">Latency vs. Throughput</h2>
+              <p className="text-xs text-[#64748B]">
+                Active LLM provider median TTFT (ms) compared against streaming speed (tok/s)
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-3 text-[11px] text-[#94A3B8]">
+                <LegendDot color="#00F0FF" label="Latency (ms)" />
+                <LegendDot color="#EC4899" label="Throughput (tok/s)" />
+              </div>
+
+              <div className="inline-flex rounded-lg bg-[#0E1320] p-0.5 border border-[#243047] text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSortByLatency(false);
+                    setSelectedPerfIdx(0);
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                    !sortByLatency ? "bg-[#1B2335] text-[#EC4899]" : "text-[#64748B]"
+                  }`}
+                >
+                  tok/s
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSortByLatency(true);
+                    setSelectedPerfIdx(0);
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                    sortByLatency ? "bg-[#1B2335] text-[#00F0FF]" : "text-[#64748B]"
+                  }`}
+                >
+                  TTFT
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <ProviderLatencyThroughputSvg
+            metrics={sortedPerformance}
+            selectedIndex={Math.min(selectedPerfIdx, sortedPerformance.length - 1)}
+            onSelectProvider={setSelectedPerfIdx}
+          />
+
+          {focusedPerf && (
+            <div className="mt-3 rounded-xl bg-[#0E1320] border border-[#243047]/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <div className="font-bold text-[#F1F5F9]">
+                  {focusedPerf.providerName}{" "}
+                  <span className="font-mono text-[#64748B]">({focusedPerf.circuitState})</span>
+                </div>
+                <div className="text-[#94A3B8] font-mono text-[11px]">
+                  Caps: {formatCompact(focusedPerf.rpmLimit)} RPM ·{" "}
+                  {formatCompact(focusedPerf.tpmLimit)} TPM
+                </div>
+              </div>
+              <div className="flex items-center gap-4 font-mono">
+                <div className="text-right">
+                  <div className="font-bold text-[#00F0FF]">{focusedPerf.latencyMs} ms</div>
+                  <div className="text-[10px] text-[#64748B]">Median TTFT</div>
+                </div>
+                <div className="text-right">
+                  <div className="font-bold text-[#EC4899]">{focusedPerf.throughputTps} tok/s</div>
+                  <div className="text-[10px] text-[#64748B]">Throughput</div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bottom Row: 2x2 Efficiency Donuts + Rose Pie Distribution */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">

@@ -170,7 +170,25 @@ test("Providers subcollection: owner CRUD succeeds; invalid enum/latency and cro
     provRef.update({
       circuitState: "OPEN",
       latencyMs: 245,
+      rpmLimit: 120,
+      tpmLimit: 1000000,
+      dailyTokenCap: 15000000,
+      burstThresholdPercent: 80,
       updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Out-of-bounds rate-limit thresholds rejected
+  await assertFails(
+    provRef.update({
+      rpmLimit: 0,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    provRef.update({
+      burstThresholdPercent: 150,
+      updatedAt: new Date(Date.now() - 500),
     })
   );
 

@@ -3,8 +3,11 @@ import {
   Activity,
   ArrowRight,
   BarChart3,
+  Check,
   CheckCircle2,
   Cpu,
+  Download,
+  Gauge,
   KeyRound,
   Plus,
   RefreshCw,
@@ -14,6 +17,11 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
+import { useCountUp } from "../hooks/useCountUp";
+import {
+  buildRawTelemetryCsv,
+  getRawTelemetryCsvFilename,
+} from "../lib/usageAnalytics";
 import {
   COMBO_STRATEGIES,
   FREE_TIER_POOLS,
@@ -23,6 +31,7 @@ import {
   type ComboTarget,
   type ProviderCategory,
   type ProviderConfig,
+  type ProviderRateLimits,
   type TelemetryEntry,
   type UserWorkspace,
 } from "../types/omniroute";
@@ -48,6 +57,24 @@ export function DashboardView({
 }) {
   const totalSaved = logs.reduce((acc, l) => acc + l.savedTokens, 0);
   const openCircuits = providers.filter((p) => p.circuitState === "OPEN").length;
+  const activeProviders = providers.filter((p) => p.configured);
+  const latencyPool = activeProviders.length > 0 ? activeProviders : providers;
+  const avgRouteTtft =
+    latencyPool.length > 0
+      ? Math.round(
+          latencyPool.reduce((acc, p) => acc + p.latencyMs, 0) / latencyPool.length
+        )
+      : 142;
+
+  const animatedBudgetBillions = useCountUp(1.53, 900);
+  const animatedUsedMillions = useCountUp(197.8, 900);
+  const animatedUsagePercent = useCountUp(12.9, 900);
+  const animatedTokensSaved = useCountUp(totalSaved + 12450, 900);
+  const animatedHealthyCount = useCountUp(
+    openCircuits === 0 ? providers.length : openCircuits,
+    700
+  );
+  const animatedAvgTtft = useCountUp(avgRouteTtft, 850);
 
   return (
     <div className="space-y-6">
@@ -69,7 +96,7 @@ export function DashboardView({
               TOTAL FREE POOL BUDGET
             </div>
             <div className="text-3xl sm:text-4xl font-extrabold font-mono text-[#00F0FF] mt-1">
-              ~1.53 Billion
+              ~{animatedBudgetBillions.toFixed(2)} Billion
             </div>
             <div className="text-xs text-[#94A3B8] mt-1">
               Free Tokens / Month (43 Pools / 516 Models)
@@ -83,10 +110,15 @@ export function DashboardView({
         <div className="mt-5">
           <div className="flex justify-between text-xs mb-1.5">
             <span className="text-[#94A3B8]">Monthly Usage Aggregation</span>
-            <span className="font-mono text-[#F1F5F9]">197.8M / 1.53B (12.9%)</span>
+            <span className="font-mono text-[#F1F5F9]">
+              {animatedUsedMillions.toFixed(1)}M / 1.53B ({animatedUsagePercent.toFixed(1)}%)
+            </span>
           </div>
           <div className="h-2.5 rounded-full bg-[#1B2335] overflow-hidden">
-            <div className="h-full w-[12.9%] rounded-full bg-gradient-to-r from-[#00F0FF] to-[#A855F7]" />
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#00F0FF] to-[#A855F7]"
+              style={{ width: `${Math.min(100, animatedUsagePercent)}%` }}
+            />
           </div>
         </div>
       </div>
@@ -95,19 +127,23 @@ export function DashboardView({
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <KpiCard
           label="RTK TOKENS SAVED"
-          value={`${(totalSaved + 12450).toLocaleString()} tok`}
+          value={`${Math.round(animatedTokensSaved).toLocaleString()} tok`}
           sub="~89.3% avg compression"
           accent="text-[#10B981]"
         />
         <KpiCard
           label="CIRCUIT HEALTH"
-          value={openCircuits === 0 ? `${providers.length}/${providers.length} OK` : `${openCircuits} TRIPPED`}
+          value={
+            openCircuits === 0
+              ? `${Math.round(animatedHealthyCount)}/${providers.length} OK`
+              : `${Math.round(animatedHealthyCount)} TRIPPED`
+          }
           sub={openCircuits === 0 ? "All breakers closed" : "Auto-failover active"}
           accent={openCircuits === 0 ? "text-[#00F0FF]" : "text-[#EF4444]"}
         />
         <KpiCard
           label="AVG ROUTE TTFT"
-          value="142 ms"
+          value={`${Math.round(animatedAvgTtft)} ms`}
           sub="Sub-second edge stream"
           accent="text-[#A855F7]"
         />
@@ -129,7 +165,7 @@ export function DashboardView({
                 API Usage &amp; Traffic Analytics
               </div>
               <div className="text-xs text-[#94A3B8] mt-0.5">
-                Inspect sparklines, provider share rose pie &amp; efficiency rings
+                Open Dashboard analytics, sparklines, rose pie &amp; CSV export
               </div>
             </div>
           </div>
@@ -227,32 +263,36 @@ export function DashboardView({
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           {FREE_TIER_POOLS.map((pool) => (
-            <div
-              key={pool.id}
-              className="rounded-xl bg-[#131927] border border-[#243047] p-4 space-y-2.5"
-            >
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-sm font-bold text-[#F1F5F9]">{pool.providerName}</div>
-                  <div className="text-xs text-[#64748B]">{pool.poolName}</div>
-                </div>
-                <span className="px-2 py-1 rounded-md bg-[#10B981]/15 text-[#10B981] text-[11px] font-mono font-bold">
-                  {pool.quotaString}
-                </span>
-              </div>
-              <div className="flex justify-between text-[11px] text-[#94A3B8]">
-                <span>Reset in: {pool.resetTimer}</span>
-                <span className="font-mono">{pool.usagePercent}% utilized</span>
-              </div>
-              <div className="h-1.5 rounded-full bg-[#1B2335] overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[#00F0FF]"
-                  style={{ width: `${pool.usagePercent}%` }}
-                />
-              </div>
-            </div>
+            <FreePoolCard key={pool.id} pool={pool} />
           ))}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function FreePoolCard({ pool }: { pool: (typeof FREE_TIER_POOLS)[number] }) {
+  const animatedUsage = useCountUp(pool.usagePercent, 850);
+  return (
+    <div className="rounded-xl bg-[#131927] border border-[#243047] p-4 space-y-2.5">
+      <div className="flex items-center justify-between">
+        <div>
+          <div className="text-sm font-bold text-[#F1F5F9]">{pool.providerName}</div>
+          <div className="text-xs text-[#64748B]">{pool.poolName}</div>
+        </div>
+        <span className="px-2 py-1 rounded-md bg-[#10B981]/15 text-[#10B981] text-[11px] font-mono font-bold">
+          {pool.quotaString}
+        </span>
+      </div>
+      <div className="flex justify-between text-[11px] text-[#94A3B8]">
+        <span>Reset in: {pool.resetTimer}</span>
+        <span className="font-mono">{Math.round(animatedUsage)}% utilized</span>
+      </div>
+      <div className="h-1.5 rounded-full bg-[#1B2335] overflow-hidden">
+        <div
+          className="h-full rounded-full bg-[#00F0FF]"
+          style={{ width: `${Math.min(100, animatedUsage)}%` }}
+        />
       </div>
     </div>
   );
@@ -262,15 +302,39 @@ export function ProvidersView({
   providers,
   onPing,
   onSaveKeyMask,
+  onSaveRateLimits,
 }: {
   providers: ProviderConfig[];
   onPing: (providerId: string) => void;
   onSaveKeyMask: (providerId: string, rawKey: string) => void;
+  onSaveRateLimits: (providerId: string, limits: ProviderRateLimits) => void;
 }) {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<ProviderCategory | "ALL">("ALL");
   const [editing, setEditing] = useState<ProviderConfig | null>(null);
   const [keyInput, setKeyInput] = useState("");
+  const [editingLimits, setEditingLimits] = useState<ProviderConfig | null>(null);
+  const [rpmInput, setRpmInput] = useState("60");
+  const [tpmInput, setTpmInput] = useState("500000");
+  const [dailyCapInput, setDailyCapInput] = useState("5000000");
+  const [burstInput, setBurstInput] = useState(85);
+
+  const parsedRpm = Number(rpmInput);
+  const parsedTpm = Number(tpmInput);
+  const parsedDaily = Number(dailyCapInput);
+  const rpmInvalid = !Number.isInteger(parsedRpm) || parsedRpm < 1 || parsedRpm > 100_000;
+  const tpmInvalid = !Number.isInteger(parsedTpm) || parsedTpm < 1_000 || parsedTpm > 100_000_000;
+  const dailyInvalid =
+    !Number.isInteger(parsedDaily) || parsedDaily < 10_000 || parsedDaily > 1_000_000_000;
+  const rateLimitsValid = !rpmInvalid && !tpmInvalid && !dailyInvalid;
+
+  function openRateLimitsModal(p: ProviderConfig) {
+    setEditingLimits(p);
+    setRpmInput(String(p.rpmLimit));
+    setTpmInput(String(p.tpmLimit));
+    setDailyCapInput(String(p.dailyTokenCap));
+    setBurstInput(p.burstThresholdPercent);
+  }
 
   const filtered = providers.filter((p) => {
     const matchCat = category === "ALL" || p.category === category;
@@ -368,13 +432,33 @@ export function ProvidersView({
                   </span>
                 ))}
               </div>
+
+              {/* Rate-Limiting Threshold Summary */}
+              <div className="mt-3 rounded-xl bg-[#0E1320] border border-[#243047]/80 px-3 py-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-mono">
+                <Gauge className="w-3.5 h-3.5 text-[#00F0FF] shrink-0" />
+                <span className="text-[#F1F5F9] font-semibold">{formatRateCompact(p.rpmLimit)} RPM</span>
+                <span className="text-[#64748B]">·</span>
+                <span className="text-[#F1F5F9] font-semibold">{formatRateCompact(p.tpmLimit)} TPM</span>
+                <span className="text-[#64748B]">·</span>
+                <span className="text-[#94A3B8]">{formatRateCompact(p.dailyTokenCap)}/day</span>
+                <span className="text-[#64748B]">·</span>
+                <span className="text-[#F59E0B] font-semibold">Failover @ {p.burstThresholdPercent}%</span>
+              </div>
             </div>
 
-            <div className="pt-3 border-t border-[#243047] flex items-center justify-between gap-2">
+            <div className="pt-3 border-t border-[#243047] flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-mono text-[#64748B]">
                 {p.configured ? p.keyMask || "Configured" : "Not configured"}
               </span>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => openRateLimitsModal(p)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#A855F7]/50 text-[#A855F7] hover:bg-[#A855F7]/10 text-xs font-semibold cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  Rate Limits
+                </button>
                 <button
                   type="button"
                   onClick={() => onPing(p.providerId)}
@@ -437,8 +521,148 @@ export function ProvidersView({
           </div>
         </div>
       )}
+
+      {editingLimits && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!rateLimitsValid) return;
+              onSaveRateLimits(editingLimits.providerId, {
+                rpmLimit: parsedRpm,
+                tpmLimit: parsedTpm,
+                dailyTokenCap: parsedDaily,
+                burstThresholdPercent: burstInput,
+              });
+              setEditingLimits(null);
+            }}
+            className="w-full max-w-md rounded-2xl bg-[#131927] border border-[#243047] p-6 space-y-4"
+          >
+            <div>
+              <div className="text-[11px] font-bold tracking-wider text-[#00F0FF]">
+                PER-PROVIDER RATE LIMITING
+              </div>
+              <h3 className="text-lg font-bold text-[#F1F5F9] mt-0.5">{editingLimits.name}</h3>
+              <p className="text-xs text-[#94A3B8] mt-1">
+                Configure RPM, TPM, daily token cap, and soft-failover burst trigger synced live to
+                Firestore and Android.
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs text-[#94A3B8] mb-1">
+                  Requests / Minute (RPM)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={100000}
+                  step={1}
+                  value={rpmInput}
+                  onChange={(e) => setRpmInput(e.target.value)}
+                  className={`w-full rounded-xl bg-[#0E1320] border px-3.5 py-2 text-sm font-mono text-[#F1F5F9] focus:outline-none ${
+                    rpmInvalid ? "border-[#EF4444]" : "border-[#243047] focus:border-[#00F0FF]"
+                  }`}
+                />
+                <div className={`text-[11px] mt-1 ${rpmInvalid ? "text-[#EF4444]" : "text-[#64748B]"}`}>
+                  {rpmInvalid ? "Must be an integer between 1 and 100,000" : "Range: 1 – 100,000 req/min"}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-[#94A3B8] mb-1">Tokens / Minute (TPM)</label>
+                <input
+                  type="number"
+                  min={1000}
+                  max={100000000}
+                  step={1000}
+                  value={tpmInput}
+                  onChange={(e) => setTpmInput(e.target.value)}
+                  className={`w-full rounded-xl bg-[#0E1320] border px-3.5 py-2 text-sm font-mono text-[#F1F5F9] focus:outline-none ${
+                    tpmInvalid ? "border-[#EF4444]" : "border-[#243047] focus:border-[#00F0FF]"
+                  }`}
+                />
+                <div className={`text-[11px] mt-1 ${tpmInvalid ? "text-[#EF4444]" : "text-[#64748B]"}`}>
+                  {tpmInvalid ? "Must be an integer between 1,000 and 100,000,000" : "Range: 1,000 – 100M tok/min"}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-[#94A3B8] mb-1">Daily Token Cap</label>
+                <input
+                  type="number"
+                  min={10000}
+                  max={1000000000}
+                  step={10000}
+                  value={dailyCapInput}
+                  onChange={(e) => setDailyCapInput(e.target.value)}
+                  className={`w-full rounded-xl bg-[#0E1320] border px-3.5 py-2 text-sm font-mono text-[#F1F5F9] focus:outline-none ${
+                    dailyInvalid ? "border-[#EF4444]" : "border-[#243047] focus:border-[#00F0FF]"
+                  }`}
+                />
+                <div className={`text-[11px] mt-1 ${dailyInvalid ? "text-[#EF4444]" : "text-[#64748B]"}`}>
+                  {dailyInvalid
+                    ? "Must be an integer between 10,000 and 1,000,000,000"
+                    : "Range: 10,000 – 1B tok/day"}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#0E1320] border border-[#243047] p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[#F1F5F9]">Soft-Failover Burst Trigger</span>
+                  <span className="font-mono font-bold text-[#00F0FF]">{burstInput}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={50}
+                  max={100}
+                  step={5}
+                  value={burstInput}
+                  onChange={(e) => setBurstInput(Number(e.target.value))}
+                  className="w-full accent-[#00F0FF] cursor-pointer"
+                />
+                <p className="text-[11px] text-[#64748B]">
+                  Pre-emptively reroute traffic to backup pool at {burstInput}% utilization to avoid
+                  upstream 429 penalties.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingLimits(null)}
+                className="px-4 py-2 rounded-xl text-xs text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!rateLimitsValid}
+                className="px-4 py-2 rounded-xl bg-[#00F0FF] disabled:opacity-40 text-[#0B0F19] text-xs font-bold cursor-pointer"
+              >
+                Save Thresholds
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
+}
+
+function formatRateCompact(value: number): string {
+  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)}B`;
+  if (value >= 1_000_000) {
+    return value % 1_000_000 === 0
+      ? `${value / 1_000_000}M`
+      : `${(value / 1_000_000).toFixed(1)}M`;
+  }
+  if (value >= 1_000) {
+    return value % 1_000 === 0 ? `${value / 1_000}K` : `${(value / 1_000).toFixed(1)}K`;
+  }
+  return String(value);
 }
 
 export function CombosView({
@@ -789,19 +1013,50 @@ export function InspectorView({
   logs: TelemetryEntry[];
   onDeleteLog: (id: string) => void;
 }) {
+  const [rawCsvExported, setRawCsvExported] = useState(false);
+
+  function handleExportRawCsv() {
+    const csv = buildRawTelemetryCsv(logs);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = getRawTelemetryCsvFilename();
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    setRawCsvExported(true);
+    window.setTimeout(() => setRawCsvExported(false), 2600);
+  }
+
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold text-[#F1F5F9]">Traffic Inspector</h1>
           <p className="text-xs text-[#94A3B8]">
             Live Firestore request logs streamed across both Web and Android clients
           </p>
         </div>
-        <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#10B981]/15 text-[#10B981] text-xs font-bold">
-          <Activity className="w-3.5 h-3.5" />
-          {logs.length} Events
-        </span>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleExportRawCsv}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+              rawCsvExported
+                ? "bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]"
+                : "bg-[#00F0FF]/15 hover:bg-[#00F0FF]/25 border-[#00F0FF]/50 text-[#00F0FF]"
+            }`}
+          >
+            {rawCsvExported ? <Check className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
+            {rawCsvExported ? "Raw CSV Exported" : "Export Raw CSV"}
+          </button>
+          <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#10B981]/15 text-[#10B981] text-xs font-bold">
+            <Activity className="w-3.5 h-3.5" />
+            {logs.length} Events
+          </span>
+        </div>
       </div>
 
       {logs.length === 0 ? (

@@ -21,6 +21,7 @@ import type {
   ComboTarget,
   ProviderCategory,
   ProviderConfig,
+  ProviderRateLimits,
   TelemetryEntry,
   UserWorkspace,
 } from "../types/omniroute";
@@ -63,6 +64,10 @@ export const DEFAULT_PROVIDERS_SEED: Omit<ProviderConfig, "id" | "userId">[] = [
     circuitState: "CLOSED",
     latencyMs: 178,
     freeTokensQuota: "60M tok/mo",
+    rpmLimit: 60,
+    tpmLimit: 1_000_000,
+    dailyTokenCap: 20_000_000,
+    burstThresholdPercent: 85,
     models: DEFAULT_MODELS.gemini,
   },
   {
@@ -75,6 +80,10 @@ export const DEFAULT_PROVIDERS_SEED: Omit<ProviderConfig, "id" | "userId">[] = [
     circuitState: "CLOSED",
     latencyMs: 208,
     freeTokensQuota: "1B tok/mo",
+    rpmLimit: 30,
+    tpmLimit: 500_000,
+    dailyTokenCap: 35_000_000,
+    burstThresholdPercent: 85,
     models: DEFAULT_MODELS.mistral,
   },
   {
@@ -87,6 +96,10 @@ export const DEFAULT_PROVIDERS_SEED: Omit<ProviderConfig, "id" | "userId">[] = [
     circuitState: "CLOSED",
     latencyMs: 94,
     freeTokensQuota: "14.4K req/day",
+    rpmLimit: 30,
+    tpmLimit: 131_072,
+    dailyTokenCap: 5_000_000,
+    burstThresholdPercent: 85,
     models: DEFAULT_MODELS.groq,
   },
   {
@@ -99,6 +112,10 @@ export const DEFAULT_PROVIDERS_SEED: Omit<ProviderConfig, "id" | "userId">[] = [
     circuitState: "CLOSED",
     latencyMs: 312,
     freeTokensQuota: "5M tok/mo",
+    rpmLimit: 60,
+    tpmLimit: 400_000,
+    dailyTokenCap: 5_000_000,
+    burstThresholdPercent: 85,
     models: DEFAULT_MODELS.deepseek,
   },
   {
@@ -111,6 +128,10 @@ export const DEFAULT_PROVIDERS_SEED: Omit<ProviderConfig, "id" | "userId">[] = [
     circuitState: "CLOSED",
     latencyMs: 226,
     freeTokensQuota: "200 req/day",
+    rpmLimit: 20,
+    tpmLimit: 200_000,
+    dailyTokenCap: 2_000_000,
+    burstThresholdPercent: 85,
     models: DEFAULT_MODELS.openrouter,
   },
   {
@@ -123,9 +144,17 @@ export const DEFAULT_PROVIDERS_SEED: Omit<ProviderConfig, "id" | "userId">[] = [
     circuitState: "CLOSED",
     latencyMs: 45,
     freeTokensQuota: "Unlimited Local",
+    rpmLimit: 1_000,
+    tpmLimit: 5_000_000,
+    dailyTokenCap: 100_000_000,
+    burstThresholdPercent: 90,
     models: DEFAULT_MODELS.ollama,
   },
 ];
+
+const DEFAULT_PROVIDER_BY_ID = Object.fromEntries(
+  DEFAULT_PROVIDERS_SEED.map((p) => [p.providerId, p])
+);
 
 export const DEFAULT_COMBOS_SEED: Omit<ComboConfig, "userId">[] = [
   {
@@ -222,6 +251,10 @@ export async function ensureUserWorkspaceSeeded(user: User): Promise<void> {
       circuitState: prov.circuitState,
       latencyMs: prov.latencyMs,
       freeTokensQuota: prov.freeTokensQuota,
+      rpmLimit: prov.rpmLimit,
+      tpmLimit: prov.tpmLimit,
+      dailyTokenCap: prov.dailyTokenCap,
+      burstThresholdPercent: prov.burstThresholdPercent,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -289,6 +322,7 @@ export function subscribeWorkspace(
           .map((d) => {
             const data = d.data();
             const pid = String(data.providerId ?? d.id);
+            const fallback = DEFAULT_PROVIDER_BY_ID[pid];
             return {
               id: d.id,
               userId: uid,
@@ -301,6 +335,16 @@ export function subscribeWorkspace(
               circuitState: asCircuitState(data.circuitState),
               latencyMs: Number(data.latencyMs ?? 150),
               freeTokensQuota: String(data.freeTokensQuota ?? "Free Pool"),
+              rpmLimit: typeof data.rpmLimit === "number" ? data.rpmLimit : (fallback?.rpmLimit ?? 60),
+              tpmLimit: typeof data.tpmLimit === "number" ? data.tpmLimit : (fallback?.tpmLimit ?? 500_000),
+              dailyTokenCap:
+                typeof data.dailyTokenCap === "number"
+                  ? data.dailyTokenCap
+                  : (fallback?.dailyTokenCap ?? 5_000_000),
+              burstThresholdPercent:
+                typeof data.burstThresholdPercent === "number"
+                  ? data.burstThresholdPercent
+                  : (fallback?.burstThresholdPercent ?? 85),
               models: DEFAULT_MODELS[pid] ?? [{ id: "default", name: "Default Model", contextWindow: "128K" }],
             };
           })
@@ -421,6 +465,26 @@ export async function saveProviderKeyMaskInCloud(
   await updateDoc(doc(db, "users", uid, "providers", providerId), {
     configured,
     keyMask: maskKey(trimmed),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function saveProviderRateLimitsInCloud(
+  uid: string,
+  providerId: string,
+  limits: ProviderRateLimits
+): Promise<void> {
+  if (!db) return;
+  const safeRpm = Math.min(100_000, Math.max(1, Math.round(limits.rpmLimit)));
+  const safeTpm = Math.min(100_000_000, Math.max(1_000, Math.round(limits.tpmLimit)));
+  const safeDailyCap = Math.min(1_000_000_000, Math.max(10_000, Math.round(limits.dailyTokenCap)));
+  const safeBurst = Math.min(100, Math.max(50, Math.round(limits.burstThresholdPercent)));
+
+  await updateDoc(doc(db, "users", uid, "providers", providerId), {
+    rpmLimit: safeRpm,
+    tpmLimit: safeTpm,
+    dailyTokenCap: safeDailyCap,
+    burstThresholdPercent: safeBurst,
     updatedAt: serverTimestamp(),
   });
 }

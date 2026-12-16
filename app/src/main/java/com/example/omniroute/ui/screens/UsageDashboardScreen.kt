@@ -1,5 +1,7 @@
 package com.example.omniroute.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -21,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +34,9 @@ import com.example.omniroute.data.model.*
 import com.example.omniroute.ui.OmniRouteViewModel
 import com.example.omniroute.ui.components.*
 import com.example.omniroute.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private val ProviderAccentColors = listOf(
@@ -44,11 +50,44 @@ private val ProviderAccentColors = listOf(
 fun UsageDashboardScreen(
     viewModel: OmniRouteViewModel,
     onOpenInspector: () -> Unit,
+    userEmail: String? = null,
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val snapshot by viewModel.apiUsageSnapshot.collectAsState()
     val telemetryLogs by viewModel.telemetryLogs.collectAsState()
     val selectedTelemetry by viewModel.selectedTelemetry.collectAsState()
+    val syncState by viewModel.syncState.collectAsState()
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var exportStatusMessage by remember { mutableStateOf<String?>(null) }
+    var exportStatusIsError by remember { mutableStateOf(false) }
+
+    val csvExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val csvText = viewModel.buildUsageCsvContent()
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(csvText.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("Unable to open output stream for selected file")
+                    }
+                }
+                result.onSuccess {
+                    exportStatusIsError = false
+                    exportStatusMessage = "Exported ${snapshot.timeframe.label} analytics & ${telemetryLogs.size} logs to CSV."
+                }.onFailure { err ->
+                    exportStatusIsError = true
+                    exportStatusMessage = "CSV export failed: ${err.localizedMessage ?: "unknown error"}"
+                }
+            }
+        }
+    }
 
     var selectedBarIndex by remember(snapshot.timeframe) {
         mutableIntStateOf((snapshot.barGroups.size - 1).coerceAtLeast(0))
@@ -79,8 +118,17 @@ fun UsageDashboardScreen(
             item {
                 UsageHeaderSection(
                     snapshot = snapshot,
+                    syncState = syncState,
+                    userEmail = userEmail,
+                    exportStatusMessage = exportStatusMessage,
+                    exportStatusIsError = exportStatusIsError,
+                    onDismissExportStatus = { exportStatusMessage = null },
                     onSelectTimeframe = { viewModel.setUsageTimeframe(it) },
-                    onOpenInspector = onOpenInspector
+                    onExportCsv = {
+                        csvExportLauncher.launch(viewModel.suggestedUsageCsvFilename())
+                    },
+                    onOpenInspector = onOpenInspector,
+                    onSignOut = onSignOut
                 )
             }
 
@@ -135,6 +183,13 @@ fun UsageDashboardScreen(
                         )
                     }
                 }
+            }
+
+            // 3b. Active Provider Latency vs Throughput Breakdown Chart
+            item {
+                ProviderLatencyThroughputCard(
+                    metrics = snapshot.providerPerformance
+                )
             }
 
             // 4. Provider Efficiency Rate (2x2 Donuts) + Overall Distribution (Rose Pie + Summary)
@@ -199,11 +254,18 @@ fun UsageDashboardScreen(
 @Composable
 private fun UsageHeaderSection(
     snapshot: ApiUsageSnapshot,
+    syncState: CloudSyncState,
+    userEmail: String?,
+    exportStatusMessage: String?,
+    exportStatusIsError: Boolean,
+    onDismissExportStatus: () -> Unit,
     onSelectTimeframe: (UsageTimeframe) -> Unit,
-    onOpenInspector: () -> Unit
+    onExportCsv: () -> Unit,
+    onOpenInspector: () -> Unit,
+    onSignOut: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Title & Live Inspector Button
+        // Title + Cloud Sync Badge + Sign Out
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -234,19 +296,103 @@ private fun UsageHeaderSection(
                 )
             }
 
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    color = OmniSurfaceVariant,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, OmniBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.CloudDone,
+                            contentDescription = "Cloud Sync Status",
+                            tint = when (syncState) {
+                                is CloudSyncState.Synced -> OmniGreen
+                                is CloudSyncState.Connecting -> OmniCyan
+                                is CloudSyncState.Error -> OmniYellow
+                            },
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = when (syncState) {
+                                is CloudSyncState.Synced -> "Synced"
+                                is CloudSyncState.Connecting -> "Syncing..."
+                                is CloudSyncState.Error -> "Offline"
+                            },
+                            color = OmniTextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onSignOut,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("usage_sign_out_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Logout,
+                        contentDescription = "Sign out ${userEmail ?: ""}",
+                        tint = OmniTextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        // Quick Action Buttons: Export CSV + Live Logs
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = onExportCsv,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = OmniCyan.copy(alpha = 0.16f),
+                    contentColor = OmniCyan
+                ),
+                border = BorderStroke(1.dp, OmniCyan.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("usage_export_csv_btn")
+            ) {
+                Icon(
+                    Icons.Default.FileDownload,
+                    contentDescription = "Export CSV",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Export CSV", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+
             OutlinedButton(
                 onClick = onOpenInspector,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = OmniCyan),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = OmniTextPrimary),
                 border = BorderStroke(1.dp, OmniBorder),
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 modifier = Modifier
+                    .weight(1f)
                     .defaultMinSize(minHeight = 48.dp)
                     .testTag("usage_open_inspector_btn")
             ) {
                 Icon(
                     Icons.Default.ReceiptLong,
                     contentDescription = "Open Live Inspector",
+                    tint = OmniCyan,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -254,7 +400,61 @@ private fun UsageHeaderSection(
             }
         }
 
-        // Overview Hero Totals (mirrors "Total Balance" & "Pending" in reference)
+        if (exportStatusMessage != null) {
+            val accent = if (exportStatusIsError) OmniRed else OmniGreen
+            Surface(
+                color = accent.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("usage_csv_status_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = if (exportStatusIsError) Icons.Default.ErrorOutline else Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = exportStatusMessage,
+                            color = OmniTextPrimary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismissExportStatus,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Dismiss export notice",
+                            tint = OmniTextMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Overview Hero Totals (with smooth numerical count-up animations)
+        val animatedTokensSaved = rememberAnimatedCountLong(snapshot.totalTokensSaved, durationMillis = 850)
+        val animatedEstCost = rememberAnimatedCountFloat(snapshot.estCostSavedUsd.toFloat(), durationMillis = 850)
+        val animatedTotalRequests = rememberAnimatedCountInt(snapshot.totalRequests, durationMillis = 850)
+        val animatedFreeTierPct = rememberAnimatedCountFloat(snapshot.freeTierRoutedPercent, durationMillis = 850)
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -277,7 +477,7 @@ private fun UsageHeaderSection(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        formatCompactCount(snapshot.totalTokensSaved),
+                        formatCompactCount(animatedTokensSaved),
                         color = OmniTextPrimary,
                         fontSize = 24.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -285,7 +485,7 @@ private fun UsageHeaderSection(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = String.format(Locale.US, "$%.2f est. saved", snapshot.estCostSavedUsd),
+                        text = String.format(Locale.US, "$%.2f est. saved", animatedEstCost),
                         color = OmniGreen,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -309,7 +509,7 @@ private fun UsageHeaderSection(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        formatCompactCount(snapshot.totalRequests.toLong()),
+                        formatCompactCount(animatedTotalRequests.toLong()),
                         color = OmniTextPrimary,
                         fontSize = 24.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -317,7 +517,7 @@ private fun UsageHeaderSection(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = String.format(Locale.US, "%.1f%% free-tier", snapshot.freeTierRoutedPercent),
+                        text = String.format(Locale.US, "%.1f%% free-tier", animatedFreeTierPct),
                         color = OmniCyan,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -619,6 +819,148 @@ private fun TokenSavingsBarCard(
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderLatencyThroughputCard(
+    metrics: List<ProviderPerformanceMetric>,
+    modifier: Modifier = Modifier
+) {
+    var sortByThroughput by remember { mutableStateOf(true) }
+    val orderedMetrics = remember(metrics, sortByThroughput) {
+        if (sortByThroughput) {
+            metrics.sortedByDescending { it.throughputTps }
+        } else {
+            metrics.sortedBy { it.latencyMs }
+        }
+    }
+    var selectedIdx by remember(orderedMetrics) { mutableIntStateOf(0) }
+    val focused = orderedMetrics.getOrNull(selectedIdx)
+
+    OmniCard(modifier = modifier, borderColor = OmniBorder) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Latency vs. Throughput",
+                    color = OmniTextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "Active LLM providers · tap a row to inspect caps",
+                    color = OmniTextMuted,
+                    fontSize = 11.sp
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(OmniCardDeep)
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                ModeToggleChip(
+                    label = "tok/s",
+                    selected = sortByThroughput,
+                    onClick = { sortByThroughput = true },
+                    testTag = "perf_sort_throughput_btn"
+                )
+                ModeToggleChip(
+                    label = "TTFT",
+                    selected = !sortByThroughput,
+                    onClick = { sortByThroughput = false },
+                    testTag = "perf_sort_latency_btn"
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ChartLegendDot(color = OmniCyan, label = "Median Latency (ms)")
+            ChartLegendDot(color = OmniMagenta, label = "Throughput (tok/s)")
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        val chartHeight = (orderedMetrics.size.coerceAtLeast(1) * 52).dp
+        ProviderLatencyThroughputChart(
+            metrics = orderedMetrics,
+            selectedIndex = selectedIdx,
+            onSelectProvider = { selectedIdx = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(chartHeight)
+                .testTag("provider_latency_throughput_chart")
+        )
+
+        if (focused != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Surface(
+                color = OmniCardDeep,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, OmniBorder.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            focused.providerName,
+                            color = OmniTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "Limit: ${focused.rpmLimit} RPM · ${formatCompactCount(focused.tpmLimit.toLong())} TPM",
+                            color = OmniTextMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                "${focused.latencyMs} ms",
+                                color = OmniCyan,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Text("TTFT", color = OmniTextMuted, fontSize = 9.sp)
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                "${focused.throughputTps} t/s",
+                                color = OmniMagenta,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Text("Speed", color = OmniTextMuted, fontSize = 9.sp)
+                        }
                     }
                 }
             }

@@ -24,6 +24,7 @@ import {
   pingProviderInCloud,
   resetAllCircuitsInCloud,
   saveProviderKeyMaskInCloud,
+  saveProviderRateLimitsInCloud,
   setProviderCircuitStateInCloud,
   subscribeWorkspace,
   updateWorkspaceFields,
@@ -50,7 +51,7 @@ import {
 
 const NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "usage", label: "API Usage", icon: BarChart3 },
+  { id: "usage", label: "Usage", icon: BarChart3 },
   { id: "providers", label: "Providers", icon: Network },
   { id: "combos", label: "Combos", icon: GitBranch },
   { id: "playground", label: "Playground", icon: MessageSquareCode },
@@ -85,7 +86,7 @@ export default function App() {
 }
 
 function AuthenticatedConsole({ user }: { user: User }) {
-  const [tab, setTab] = useState<NavTab>("usage");
+  const [tab, setTab] = useState<NavTab>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -376,6 +377,14 @@ function AuthenticatedConsole({ user }: { user: User }) {
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
           {tab === "dashboard" && (
+            <UsageDashboardView
+              logs={logs}
+              providers={providers}
+              onOpenInspector={() => setTab("inspector")}
+            />
+          )}
+
+          {tab === "usage" && (
             <DashboardView
               workspace={workspace}
               providers={providers}
@@ -390,16 +399,8 @@ function AuthenticatedConsole({ user }: { user: User }) {
                   providers.map((p) => p.providerId)
                 )
               }
-              onNavigateUsage={() => setTab("usage")}
+              onNavigateUsage={() => setTab("dashboard")}
               onNavigatePlayground={() => setTab("playground")}
-            />
-          )}
-
-          {tab === "usage" && (
-            <UsageDashboardView
-              logs={logs}
-              providers={providers}
-              onOpenInspector={() => setTab("inspector")}
             />
           )}
 
@@ -408,6 +409,9 @@ function AuthenticatedConsole({ user }: { user: User }) {
               providers={providers}
               onPing={(pid) => pingProviderInCloud(user.uid, pid)}
               onSaveKeyMask={(pid, rawKey) => saveProviderKeyMaskInCloud(user.uid, pid, rawKey)}
+              onSaveRateLimits={(pid, limits) =>
+                saveProviderRateLimitsInCloud(user.uid, pid, limits)
+              }
             />
           )}
 

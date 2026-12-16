@@ -87,6 +87,22 @@
         "freeTokensQuota": {
           "type": "string"
         },
+        "rpmLimit": {
+          "type": "integer",
+          "description": "Requests per minute rate-limit threshold."
+        },
+        "tpmLimit": {
+          "type": "integer",
+          "description": "Tokens per minute rate-limit threshold."
+        },
+        "dailyTokenCap": {
+          "type": "integer",
+          "description": "Daily token quota cap before auto-routing away."
+        },
+        "burstThresholdPercent": {
+          "type": "integer",
+          "description": "Soft-failover burst threshold percentage (50-100)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

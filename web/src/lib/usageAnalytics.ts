@@ -36,6 +36,18 @@ export interface ProviderShare {
   secondaryAccent: string;
 }
 
+export interface ProviderPerformanceMetric {
+  providerId: string;
+  providerName: string;
+  shortCode: string;
+  latencyMs: number;
+  throughputTps: number;
+  rpmLimit: number;
+  tpmLimit: number;
+  circuitState: ProviderConfig["circuitState"];
+  configured: boolean;
+}
+
 export interface UsageSnapshot {
   timeframe: UsageTimeframe;
   totalTokensSaved: number;
@@ -45,6 +57,7 @@ export interface UsageSnapshot {
   sparklines: SparklineMetric[];
   barGroups: TokenSavingsBarGroup[];
   providerShares: ProviderShare[];
+  providerPerformance: ProviderPerformanceMetric[];
   overallSummary: string;
 }
 
@@ -74,6 +87,7 @@ export function buildUsageSnapshot(
   const mistralLat = lat("mistral", 208);
   const groqLat = lat("groq", 94);
   const deepSeekLat = lat("deepseek", 312);
+  const providerPerformance = buildProviderPerformanceMetrics(logs, providers);
 
   if (timeframe === "DAYS_7") {
     const gem = 4120 + liveGemini;
@@ -134,6 +148,7 @@ export function buildUsageSnapshot(
         { providerId: "groq", providerName: "Groq LPU", shortCode: "GRQ", requests: grq, tokensSaved: 690_000, sharePercent: (grq / sum) * 100, efficiencyPercent: 69, avgLatencyMs: groqLat, estCostSavedUsd: 18.4, insightSummary: "Groq LPU delivers sub-100ms burst routing and seamless 429 auto-failover whenever primary RPM caps spike.", accent: "#F97316", secondaryAccent: "#00F0FF" },
         { providerId: "deepseek", providerName: "DeepSeek AI", shortCode: "DSK", requests: dsk, tokensSaved: 495_000, sharePercent: (dsk / sum) * 100, efficiencyPercent: 76, avgLatencyMs: deepSeekLat, estCostSavedUsd: 11.9, insightSummary: "DeepSeek R1 routes multi-step reasoning tasks under Auto-Combo 13-factor scoring while RTK trims redundant context.", accent: "#A855F7", secondaryAccent: "#00F0FF" },
       ],
+      providerPerformance,
       overallSummary: "RTK + Caveman compression saved 3.42M tokens over the last 7 days while 94.8% of traffic stayed inside zero-cost free pools with instant 429 failover.",
     };
   }
@@ -167,6 +182,7 @@ export function buildUsageSnapshot(
         { providerId: "groq", providerName: "Groq LPU", shortCode: "GRQ", requests: grq, tokensSaved: 8_310_000, sharePercent: (grq / sum) * 100, efficiencyPercent: 54, avgLatencyMs: groqLat, estCostSavedUsd: 234.8, insightSummary: "Groq LPU served 21% of quarterly bursts at 380+ tok/s, absorbing all temporary rate-limit spikes cleanly.", accent: "#F97316", secondaryAccent: "#00F0FF" },
         { providerId: "deepseek", providerName: "DeepSeek AI", shortCode: "DSK", requests: dsk, tokensSaved: 5_710_000, sharePercent: (dsk / sum) * 100, efficiencyPercent: 72, avgLatencyMs: deepSeekLat, estCostSavedUsd: 158.8, insightSummary: "DeepSeek R1 handled 14% of deep reasoning queries over the quarter with strong cache reuse.", accent: "#A855F7", secondaryAccent: "#00F0FF" },
       ],
+      providerPerformance,
       overallSummary: "Over the last 90 days, OmniRoute compressed 42.65M tokens (90.1% avg) across 138.4K requests—saving an estimated $1,194.20 with 95.6% free-tier routing.",
     };
   }
@@ -200,6 +216,283 @@ export function buildUsageSnapshot(
       { providerId: "groq", providerName: "Groq LPU", shortCode: "GRQ", requests: grq, tokensSaved: 2_980_000, sharePercent: (grq / sum) * 100, efficiencyPercent: 37, avgLatencyMs: groqLat, estCostSavedUsd: 82.9, insightSummary: "Groq LPU serves 21% of traffic with 94ms median latency and handles 100% of instant burst failovers during 429 windows.", accent: "#F97316", secondaryAccent: "#00F0FF" },
       { providerId: "deepseek", providerName: "DeepSeek AI", shortCode: "DSK", requests: dsk, tokensSaved: 2_320_000, sharePercent: (dsk / sum) * 100, efficiencyPercent: 61, avgLatencyMs: deepSeekLat, estCostSavedUsd: 56.5, insightSummary: "DeepSeek R1 routes 15% of complex architectural prompts, saving 2.32M tokens through Caveman prompt compression.", accent: "#A855F7", secondaryAccent: "#00F0FF" },
     ],
+    providerPerformance,
     overallSummary: "OmniRoute balanced 48.9K requests across 4 primary free pools with 89.3% RTK token compression, avoiding $412.60 in equivalent commercial API spend.",
   };
+}
+
+function buildProviderPerformanceMetrics(
+  logs: TelemetryEntry[],
+  providers: ProviderConfig[]
+): ProviderPerformanceMetric[] {
+  const configured = providers.filter((p) => p.configured);
+  const activeProviders = configured.length > 0 ? configured : providers;
+
+  const baselineTps: Record<string, number> = {
+    groq: 386,
+    gemini: 174,
+    mistral: 136,
+    openrouter: 118,
+    deepseek: 96,
+    ollama: 82,
+  };
+
+  const shortCodes: Record<string, string> = {
+    groq: "GRQ",
+    gemini: "GEM",
+    mistral: "MIS",
+    openrouter: "OPR",
+    deepseek: "DSK",
+    ollama: "OLL",
+  };
+
+  return activeProviders.map((provider) => {
+    const idLower = provider.providerId.toLowerCase();
+    const nameLower = provider.name.toLowerCase();
+    const matchingLogs = logs.filter(
+      (l) =>
+        l.provider.toLowerCase().includes(idLower) ||
+        l.provider.toLowerCase().includes(nameLower.split(" ")[0] ?? idLower)
+    );
+
+    const avgLatency =
+      matchingLogs.length > 0
+        ? Math.round(
+            matchingLogs.reduce((acc, l) => acc + l.latencyMs, 0) / matchingLogs.length
+          )
+        : provider.latencyMs;
+
+    const baseTps = baselineTps[idLower] ?? 120;
+    const measuredTps =
+      matchingLogs.length > 0
+        ? Math.max(
+            24,
+            Math.min(
+              520,
+              Math.round(
+                matchingLogs.reduce((acc, l) => {
+                  const durationSec = Math.max(0.15, l.latencyMs / 1000);
+                  return acc + Math.max(20, l.completionTokens) / durationSec;
+                }, 0) / matchingLogs.length
+              )
+            )
+          )
+        : baseTps;
+
+    const throughputTps =
+      matchingLogs.length > 0 ? Math.round((measuredTps + baseTps) / 2) : baseTps;
+
+    return {
+      providerId: provider.providerId,
+      providerName: provider.name,
+      shortCode: shortCodes[idLower] ?? provider.name.slice(0, 3).toUpperCase(),
+      latencyMs: avgLatency,
+      throughputTps,
+      rpmLimit: provider.rpmLimit,
+      tpmLimit: provider.tpmLimit,
+      circuitState: provider.circuitState,
+      configured: provider.configured,
+    };
+  });
+}
+
+function escapeCsvCell(value: string | number | boolean | null | undefined): string {
+  const raw = value === null || value === undefined ? "" : String(value);
+  if (raw.includes(",") || raw.includes('"') || raw.includes("\n") || raw.includes("\r")) {
+    return `"${raw.replace(/"/g, '""')}"`;
+  }
+  return raw;
+}
+
+function csvRow(cells: (string | number | boolean | null | undefined)[]): string {
+  return cells.map(escapeCsvCell).join(",");
+}
+
+export function getUsageCsvFilename(timeframe: UsageTimeframe): string {
+  const slug = timeframe === "DAYS_7" ? "7d" : timeframe === "DAYS_90" ? "90d" : "30d";
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  return `omniroute-usage-${slug}-${dateStamp}.csv`;
+}
+
+export function buildUsageCsv(
+  snapshot: UsageSnapshot,
+  logs: TelemetryEntry[],
+  providers: ProviderConfig[]
+): string {
+  const providerMap = new Map(providers.map((p) => [p.providerId, p]));
+  const timeframeLabel =
+    snapshot.timeframe === "DAYS_7"
+      ? "7 Days"
+      : snapshot.timeframe === "DAYS_90"
+        ? "90 Days"
+        : "30 Days";
+
+  const lines: string[] = [
+    "# OmniRoute API Usage Telemetry & Cost Analytics Export",
+    csvRow(["Section", "Metric", "Value", "Notes"]),
+    csvRow(["Summary", "Exported At (UTC)", new Date().toISOString(), "OmniRoute Web OS"]),
+    csvRow(["Summary", "Timeframe", timeframeLabel, ""]),
+    csvRow(["Summary", "Total Tokens Saved", snapshot.totalTokensSaved, "RTK + Caveman compression"]),
+    csvRow(["Summary", "Total Routed Requests", snapshot.totalRequests, ""]),
+    csvRow([
+      "Summary",
+      "Estimated Cost Saved (USD)",
+      snapshot.estCostSavedUsd.toFixed(2),
+      "Equivalent commercial API spend",
+    ]),
+    csvRow(["Summary", "Free-Tier Routed (%)", snapshot.freeTierRoutedPercent.toFixed(1), ""]),
+    "",
+    "# Provider Cost, Traffic & Rate-Limit Analytics",
+    csvRow([
+      "Provider",
+      "Code",
+      "Requests",
+      "Traffic Share (%)",
+      "Tokens Saved",
+      "Efficiency (%)",
+      "Avg Latency (ms)",
+      "Est Cost Saved (USD)",
+      "RPM Limit",
+      "TPM Limit",
+      "Daily Token Cap",
+      "Burst Failover (%)",
+    ]),
+  ];
+
+  for (const share of snapshot.providerShares) {
+    const cfg = providerMap.get(share.providerId);
+    lines.push(
+      csvRow([
+        share.providerName,
+        share.shortCode,
+        share.requests,
+        share.sharePercent.toFixed(1),
+        share.tokensSaved,
+        share.efficiencyPercent,
+        share.avgLatencyMs,
+        share.estCostSavedUsd.toFixed(2),
+        cfg?.rpmLimit ?? "",
+        cfg?.tpmLimit ?? "",
+        cfg?.dailyTokenCap ?? "",
+        cfg?.burstThresholdPercent ?? "",
+      ])
+    );
+  }
+
+  lines.push(
+    "",
+    "# Period Token Savings Breakdown",
+    csvRow([
+      "Period",
+      "RTK Saved (%)",
+      "Cache Hit (%)",
+      "Free Routed (%)",
+      "Total Tokens Saved",
+      "Total Requests",
+    ])
+  );
+
+  for (const grp of snapshot.barGroups) {
+    lines.push(
+      csvRow([
+        grp.label,
+        grp.rtkSavedPercent.toFixed(1),
+        grp.cacheHitPercent.toFixed(1),
+        grp.freeRoutedPercent.toFixed(1),
+        grp.totalTokensSaved,
+        grp.totalRequests,
+      ])
+    );
+  }
+
+  lines.push(
+    "",
+    "# Live Telemetry Request Logs",
+    csvRow([
+      "Timestamp (UTC)",
+      "Endpoint",
+      "Provider",
+      "Model",
+      "Strategy",
+      "Status Code",
+      "Latency (ms)",
+      "Prompt Tokens",
+      "Completion Tokens",
+      "Saved Tokens",
+      "Circuit Breaker",
+      "Fallback Triggered",
+      "Client Agent",
+    ])
+  );
+
+  for (const log of logs) {
+    lines.push(
+      csvRow([
+        new Date(log.createdAtMs).toISOString(),
+        log.endpoint,
+        log.provider,
+        log.model,
+        log.strategy,
+        log.statusCode,
+        log.latencyMs,
+        log.promptTokens,
+        log.completionTokens,
+        log.savedTokens,
+        log.circuitBreaker,
+        log.fallbackTriggered ? "YES" : "NO",
+        log.clientAgent,
+      ])
+    );
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+export function getRawTelemetryCsvFilename(): string {
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  return `omniroute-raw-telemetry-${dateStamp}.csv`;
+}
+
+export function buildRawTelemetryCsv(logs: TelemetryEntry[]): string {
+  const lines: string[] = [
+    csvRow([
+      "id",
+      "timestamp_utc",
+      "endpoint",
+      "provider",
+      "model",
+      "strategy",
+      "status_code",
+      "latency_ms",
+      "prompt_tokens",
+      "completion_tokens",
+      "saved_tokens",
+      "circuit_breaker",
+      "fallback_triggered",
+      "client_agent",
+    ]),
+  ];
+
+  for (const log of logs) {
+    lines.push(
+      csvRow([
+        log.id,
+        new Date(log.createdAtMs).toISOString(),
+        log.endpoint,
+        log.provider,
+        log.model,
+        log.strategy,
+        log.statusCode,
+        log.latencyMs,
+        log.promptTokens,
+        log.completionTokens,
+        log.savedTokens,
+        log.circuitBreaker,
+        log.fallbackTriggered ? "true" : "false",
+        log.clientAgent,
+      ])
+    );
+  }
+
+  return `${lines.join("\n")}\n`;
 }

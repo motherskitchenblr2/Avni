@@ -25,9 +25,13 @@ CREATE TABLE IF NOT EXISTS providers (
   configured          BOOLEAN      NOT NULL DEFAULT FALSE,
   key_mask            VARCHAR(64)  NOT NULL DEFAULT '',
   circuit_state       VARCHAR(16)  NOT NULL DEFAULT 'CLOSED' CHECK (circuit_state IN ('CLOSED', 'HALF_OPEN', 'OPEN')),
-  latency_ms          INTEGER      NOT NULL DEFAULT 150 CHECK (latency_ms >= 0 AND latency_ms <= 60000),
-  free_tokens_quota   VARCHAR(100) NOT NULL DEFAULT '',
-  created_at          TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  latency_ms              INTEGER      NOT NULL DEFAULT 150 CHECK (latency_ms >= 0 AND latency_ms <= 60000),
+  free_tokens_quota       VARCHAR(100) NOT NULL DEFAULT '',
+  rpm_limit               INTEGER      NOT NULL DEFAULT 60 CHECK (rpm_limit >= 1 AND rpm_limit <= 100000),
+  tpm_limit               INTEGER      NOT NULL DEFAULT 500000 CHECK (tpm_limit >= 1000 AND tpm_limit <= 100000000),
+  daily_token_cap         INTEGER      NOT NULL DEFAULT 5000000 CHECK (daily_token_cap >= 10000 AND daily_token_cap <= 1000000000),
+  burst_threshold_percent INTEGER      NOT NULL DEFAULT 85 CHECK (burst_threshold_percent >= 50 AND burst_threshold_percent <= 100),
+  created_at              TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at          TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (user_id, provider_id)
 );

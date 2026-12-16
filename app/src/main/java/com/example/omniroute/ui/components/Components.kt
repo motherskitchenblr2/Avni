@@ -4,8 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -16,12 +19,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.omniroute.data.model.*
 import com.example.omniroute.ui.theme.*
+import kotlin.math.roundToInt
 
 @Composable
 fun OmniCard(
@@ -166,6 +172,201 @@ fun EditApiKeyDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = OmniCyan, contentColor = OmniBg)
             ) {
                 Text("Save Key", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = OmniTextMuted)
+            }
+        }
+    )
+}
+
+@Composable
+fun EditRateLimitDialog(
+    provider: Provider,
+    onDismiss: () -> Unit,
+    onSave: (rpmLimit: Int, tpmLimit: Int, dailyTokenCap: Int, burstThresholdPercent: Int) -> Unit
+) {
+    var rpmText by remember(provider.id) { mutableStateOf(provider.rpmLimit.toString()) }
+    var tpmText by remember(provider.id) { mutableStateOf(provider.tpmLimit.toString()) }
+    var dailyCapText by remember(provider.id) { mutableStateOf(provider.dailyTokenCap.toString()) }
+    var burstPct by remember(provider.id) { mutableFloatStateOf(provider.burstThresholdPercent.toFloat().coerceIn(50f, 100f)) }
+
+    val parsedRpm = rpmText.trim().toIntOrNull()
+    val parsedTpm = tpmText.trim().toIntOrNull()
+    val parsedDaily = dailyCapText.trim().toIntOrNull()
+
+    val rpmError = parsedRpm == null || parsedRpm !in 1..100_000
+    val tpmError = parsedTpm == null || parsedTpm !in 1_000..100_000_000
+    val dailyError = parsedDaily == null || parsedDaily !in 10_000..1_000_000_000
+    val isValid = !rpmError && !tpmError && !dailyError
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = OmniTextPrimary,
+        unfocusedTextColor = OmniTextPrimary,
+        focusedBorderColor = OmniCyan,
+        unfocusedBorderColor = OmniBorder,
+        errorBorderColor = OmniRed,
+        focusedLabelColor = OmniCyan,
+        unfocusedLabelColor = OmniTextMuted
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = OmniSurface,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Tune, contentDescription = null, tint = OmniCyan)
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        "Rate-Limit Thresholds",
+                        color = OmniTextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        provider.name,
+                        color = OmniCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "Set per-provider caps to proactively shift traffic before upstream HTTP 429 rate limits trip the circuit breaker.",
+                    color = OmniTextSecondary,
+                    fontSize = 12.sp
+                )
+
+                OutlinedTextField(
+                    value = rpmText,
+                    onValueChange = { next -> rpmText = next.filter { it.isDigit() } },
+                    label = { Text("Requests / Minute (RPM)") },
+                    supportingText = {
+                        Text(
+                            if (rpmError) "Must be between 1 and 100,000" else "Range: 1 – 100,000 req/min",
+                            color = if (rpmError) OmniRed else OmniTextMuted,
+                            fontSize = 11.sp
+                        )
+                    },
+                    isError = rpmError,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = fieldColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rate_limit_rpm_input")
+                )
+
+                OutlinedTextField(
+                    value = tpmText,
+                    onValueChange = { next -> tpmText = next.filter { it.isDigit() } },
+                    label = { Text("Tokens / Minute (TPM)") },
+                    supportingText = {
+                        Text(
+                            if (tpmError) "Must be between 1,000 and 100,000,000" else "Range: 1,000 – 100M tok/min",
+                            color = if (tpmError) OmniRed else OmniTextMuted,
+                            fontSize = 11.sp
+                        )
+                    },
+                    isError = tpmError,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = fieldColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rate_limit_tpm_input")
+                )
+
+                OutlinedTextField(
+                    value = dailyCapText,
+                    onValueChange = { next -> dailyCapText = next.filter { it.isDigit() } },
+                    label = { Text("Daily Token Cap") },
+                    supportingText = {
+                        Text(
+                            if (dailyError) "Must be between 10,000 and 1,000,000,000" else "Range: 10,000 – 1B tok/day",
+                            color = if (dailyError) OmniRed else OmniTextMuted,
+                            fontSize = 11.sp
+                        )
+                    },
+                    isError = dailyError,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = fieldColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rate_limit_daily_input")
+                )
+
+                Surface(
+                    color = OmniSurfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Soft-Failover Burst Trigger",
+                                color = OmniTextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "${burstPct.roundToInt()}%",
+                                color = OmniCyan,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Slider(
+                            value = burstPct,
+                            onValueChange = { burstPct = it },
+                            valueRange = 50f..100f,
+                            steps = 9,
+                            colors = SliderDefaults.colors(
+                                thumbColor = OmniCyan,
+                                activeTrackColor = OmniCyan,
+                                inactiveTrackColor = OmniBorder
+                            ),
+                            modifier = Modifier.testTag("rate_limit_burst_slider")
+                        )
+                        Text(
+                            "Pre-emptively failover to backup pool when utilization reaches ${burstPct.roundToInt()}% of threshold.",
+                            color = OmniTextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (parsedRpm != null && parsedTpm != null && parsedDaily != null) {
+                        onSave(parsedRpm, parsedTpm, parsedDaily, burstPct.roundToInt())
+                    }
+                },
+                enabled = isValid,
+                colors = ButtonDefaults.buttonColors(containerColor = OmniCyan, contentColor = OmniBg),
+                modifier = Modifier.testTag("rate_limit_save_btn")
+            ) {
+                Text("Save Thresholds", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

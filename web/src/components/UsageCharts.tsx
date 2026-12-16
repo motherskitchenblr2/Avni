@@ -1,4 +1,8 @@
-import type { ProviderShare, TokenSavingsBarGroup } from "../lib/usageAnalytics";
+import type {
+  ProviderPerformanceMetric,
+  ProviderShare,
+  TokenSavingsBarGroup,
+} from "../lib/usageAnalytics";
 
 export function AreaSparklineSvg({
   id,
@@ -315,6 +319,192 @@ export function VariableRadiusRosePieSvg({
         );
       })}
       <circle cx={cx} cy={cy} r={8} fill="#0B0F19" stroke="#243047" strokeWidth="1.2" />
+    </svg>
+  );
+}
+
+export function ProviderLatencyThroughputSvg({
+  metrics,
+  selectedIndex,
+  onSelectProvider,
+}: {
+  metrics: ProviderPerformanceMetric[];
+  selectedIndex: number;
+  onSelectProvider: (idx: number) => void;
+}) {
+  if (metrics.length === 0) return null;
+
+  const maxLatency = Math.max(100, ...metrics.map((m) => m.latencyMs));
+  const maxThroughput = Math.max(100, ...metrics.map((m) => m.throughputTps));
+
+  const width = 560;
+  const rowH = 54;
+  const topPad = 14;
+  const bottomPad = 16;
+  const height = topPad + bottomPad + metrics.length * rowH;
+
+  const leftColW = 104;
+  const rightColW = 72;
+  const trackX = leftColW;
+  const trackW = width - leftColW - rightColW;
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="w-full h-auto select-none"
+      role="img"
+      aria-label="Provider latency and throughput comparison chart"
+    >
+      <defs>
+        <linearGradient id="perf-lat-grad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="#00F0FF" stopOpacity="0.65" />
+          <stop offset="100%" stopColor="#38BDF8" />
+        </linearGradient>
+        <linearGradient id="perf-tps-grad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="#A855F7" stopOpacity="0.7" />
+          <stop offset="100%" stopColor="#EC4899" />
+        </linearGradient>
+      </defs>
+
+      {[0.25, 0.5, 0.75, 1].map((frac) => {
+        const x = trackX + trackW * frac;
+        return (
+          <line
+            key={frac}
+            x1={x}
+            y1={topPad - 4}
+            x2={x}
+            y2={height - bottomPad + 4}
+            stroke="#243047"
+            strokeOpacity="0.6"
+            strokeDasharray="4 4"
+            strokeWidth="0.9"
+          />
+        );
+      })}
+
+      {metrics.map((item, idx) => {
+        const rowY = topPad + idx * rowH;
+        const isSelected = idx === selectedIndex;
+        const latRatio = Math.max(0.06, Math.min(1, item.latencyMs / maxLatency));
+        const tpsRatio = Math.max(0.06, Math.min(1, item.throughputTps / maxThroughput));
+        const latW = trackW * latRatio;
+        const tpsW = trackW * tpsRatio;
+
+        const barH = 11;
+        const latBarY = rowY + 11;
+        const tpsBarY = latBarY + barH + 7;
+
+        const statusColor =
+          item.circuitState === "OPEN"
+            ? "#EF4444"
+            : item.circuitState === "HALF_OPEN"
+              ? "#F59E0B"
+              : "#10B981";
+
+        return (
+          <g
+            key={item.providerId}
+            onClick={() => onSelectProvider(idx)}
+            className="cursor-pointer"
+          >
+            <rect
+              x={2}
+              y={rowY + 2}
+              width={width - 4}
+              height={rowH - 6}
+              rx={10}
+              fill={isSelected ? "#1B2335" : "transparent"}
+              fillOpacity={isSelected ? 0.85 : 0}
+              stroke={isSelected ? "#00F0FF" : "transparent"}
+              strokeOpacity={isSelected ? 0.45 : 0}
+              strokeWidth={1}
+            />
+
+            {/* Left provider label + circuit status dot */}
+            <circle cx={14} cy={rowY + 18} r={3.5} fill={statusColor} />
+            <text
+              x={24}
+              y={rowY + 21}
+              fontSize="11.5"
+              fontWeight="700"
+              fill="#F1F5F9"
+            >
+              {item.shortCode}
+            </text>
+            <text
+              x={14}
+              y={rowY + 36}
+              fontSize="9.5"
+              fill="#94A3B8"
+            >
+              {item.providerName.split(" ")[0]}
+            </text>
+
+            {/* Latency track + bar */}
+            <rect
+              x={trackX}
+              y={latBarY}
+              width={trackW}
+              height={barH}
+              rx={5.5}
+              fill="#0E1320"
+            />
+            <rect
+              x={trackX}
+              y={latBarY}
+              width={latW}
+              height={barH}
+              rx={5.5}
+              fill="url(#perf-lat-grad)"
+              className="transition-all duration-500"
+            />
+
+            {/* Throughput track + bar */}
+            <rect
+              x={trackX}
+              y={tpsBarY}
+              width={trackW}
+              height={barH}
+              rx={5.5}
+              fill="#0E1320"
+            />
+            <rect
+              x={trackX}
+              y={tpsBarY}
+              width={tpsW}
+              height={barH}
+              rx={5.5}
+              fill="url(#perf-tps-grad)"
+              className="transition-all duration-500"
+            />
+
+            {/* Exact numeric readouts on right */}
+            <text
+              x={width - 10}
+              y={latBarY + 9}
+              textAnchor="end"
+              fontSize="10"
+              fontWeight="700"
+              fontFamily="monospace"
+              fill="#00F0FF"
+            >
+              {item.latencyMs}ms
+            </text>
+            <text
+              x={width - 10}
+              y={tpsBarY + 9}
+              textAnchor="end"
+              fontSize="10"
+              fontWeight="700"
+              fontFamily="monospace"
+              fill="#EC4899"
+            >
+              {item.throughputTps} t/s
+            </text>
+          </g>
+        );
+      })}
     </svg>
   );
 }

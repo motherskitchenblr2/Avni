@@ -28,7 +28,9 @@ import com.example.omniroute.data.model.ProviderCategory
 import com.example.omniroute.ui.OmniRouteViewModel
 import com.example.omniroute.ui.components.CircuitBadge
 import com.example.omniroute.ui.components.EditApiKeyDialog
+import com.example.omniroute.ui.components.EditRateLimitDialog
 import com.example.omniroute.ui.theme.*
+import java.util.Locale
 
 @Composable
 fun ProvidersScreen(
@@ -39,12 +41,23 @@ fun ProvidersScreen(
     val searchQuery by viewModel.providerSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedCategory.collectAsState()
     val editingProvider by viewModel.editingProvider.collectAsState()
+    val editingRateLimitProvider by viewModel.editingRateLimitProvider.collectAsState()
 
     editingProvider?.let { provider ->
         EditApiKeyDialog(
             provider = provider,
             onDismiss = { viewModel.closeEditProvider() },
             onSave = { key -> viewModel.saveProviderKey(provider.id, key) }
+        )
+    }
+
+    editingRateLimitProvider?.let { provider ->
+        EditRateLimitDialog(
+            provider = provider,
+            onDismiss = { viewModel.closeRateLimitEditor() },
+            onSave = { rpm, tpm, dailyCap, burstPct ->
+                viewModel.saveProviderRateLimits(provider.id, rpm, tpm, dailyCap, burstPct)
+            }
         )
     }
 
@@ -155,6 +168,7 @@ fun ProvidersScreen(
                 ProviderItemCard(
                     provider = provider,
                     onEditKey = { viewModel.openEditProvider(provider) },
+                    onEditRateLimits = { viewModel.openRateLimitEditor(provider) },
                     onTestPing = { viewModel.testProvider(provider.id) }
                 )
             }
@@ -166,6 +180,7 @@ fun ProvidersScreen(
 private fun ProviderItemCard(
     provider: Provider,
     onEditKey: () -> Unit,
+    onEditRateLimits: () -> Unit,
     onTestPing: () -> Unit
 ) {
     Surface(
@@ -259,36 +274,111 @@ private fun ProviderItemCard(
                 }
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Rate-Limiting Threshold Summary Strip
+            Surface(
+                color = OmniCardDeep,
+                shape = RoundedCornerShape(8.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, OmniBorder.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Tune,
+                        contentDescription = "Rate Limits",
+                        tint = OmniCyan,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        "${formatRateCompact(provider.rpmLimit)} RPM",
+                        color = OmniTextPrimary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text("·", color = OmniTextMuted, fontSize = 11.sp)
+                    Text(
+                        "${formatRateCompact(provider.tpmLimit)} TPM",
+                        color = OmniTextPrimary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text("·", color = OmniTextMuted, fontSize = 11.sp)
+                    Text(
+                        "${formatRateCompact(provider.dailyTokenCap)}/day",
+                        color = OmniTextSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text("·", color = OmniTextMuted, fontSize = 11.sp)
+                    Text(
+                        "Failover @ ${provider.burstThresholdPercent}%",
+                        color = OmniYellow,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
             HorizontalDivider(color = OmniBorder)
             Spacer(modifier = Modifier.height(8.dp))
 
             // Action Buttons
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                OutlinedButton(
+                    onClick = onEditRateLimits,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = OmniPurple),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, OmniPurple.copy(alpha = 0.6f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("rate_limit_provider_${provider.id}")
+                ) {
+                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Rate Limits", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+
                 OutlinedButton(
                     onClick = onTestPing,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = OmniCyan),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.testTag("ping_provider_${provider.id}")
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("ping_provider_${provider.id}")
                 ) {
                     Icon(Icons.Default.NetworkPing, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Ping Latency", fontSize = 12.sp)
+                    Text("Ping", fontSize = 12.sp)
                 }
-
-                Spacer(modifier = Modifier.width(8.dp))
 
                 Button(
                     onClick = onEditKey,
                     colors = ButtonDefaults.buttonColors(containerColor = OmniSurfaceVariant, contentColor = OmniTextPrimary),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.testTag("config_key_${provider.id}")
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("config_key_${provider.id}")
                 ) {
                     Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(14.dp), tint = OmniCyan)
                     Spacer(modifier = Modifier.width(4.dp))
@@ -297,4 +387,17 @@ private fun ProviderItemCard(
             }
         }
     }
+}
+
+private fun formatRateCompact(value: Int): String = when {
+    value >= 1_000_000_000 -> String.format(Locale.US, "%.1fB", value / 1_000_000_000.0)
+    value >= 1_000_000 -> {
+        val m = value / 1_000_000.0
+        if (value % 1_000_000 == 0) "${value / 1_000_000}M" else String.format(Locale.US, "%.1fM", m)
+    }
+    value >= 1_000 -> {
+        val k = value / 1_000.0
+        if (value % 1_000 == 0) "${value / 1_000}K" else String.format(Locale.US, "%.1fK", k)
+    }
+    else -> value.toString()
 }

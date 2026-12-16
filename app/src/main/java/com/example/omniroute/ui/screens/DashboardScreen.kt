@@ -28,7 +28,12 @@ import com.example.omniroute.ui.OmniRouteViewModel
 import com.example.omniroute.ui.components.CircuitBadge
 import com.example.omniroute.ui.components.OmniCard
 import com.example.omniroute.ui.components.StatItem
+import com.example.omniroute.ui.components.rememberAnimatedCountFloat
+import com.example.omniroute.ui.components.rememberAnimatedCountInt
+import com.example.omniroute.ui.components.rememberAnimatedCountLong
 import com.example.omniroute.ui.theme.*
+import java.text.NumberFormat
+import java.util.Locale
 
 @Composable
 fun DashboardScreen(
@@ -48,8 +53,24 @@ fun DashboardScreen(
     val syncState by viewModel.syncState.collectAsState()
 
     val totalSavedTokens = telemetryLogs.sumOf { it.savedTokens }
-    val totalRequests = telemetryLogs.size
     val openCircuits = providers.count { it.circuitState == CircuitState.OPEN }
+    val totalProviderCount = providers.size.coerceAtLeast(1)
+    val healthyProviderCount = (totalProviderCount - openCircuits).coerceAtLeast(0)
+    val avgRouteTtftMs = remember(providers) {
+        val active = providers.filter { it.isConfigured }.ifEmpty { providers }
+        if (active.isEmpty()) 142 else active.map { it.latencyMs }.average().toInt()
+    }
+
+    // Smooth numerical count-up animations for Usage summary cards
+    val animatedBudgetBillions = rememberAnimatedCountFloat(1.53f, durationMillis = 900)
+    val animatedUsedMillions = rememberAnimatedCountFloat(197.8f, durationMillis = 900)
+    val animatedMonthlyProgress = rememberAnimatedCountFloat(0.129f, durationMillis = 900)
+    val animatedSavedTokens = rememberAnimatedCountLong((totalSavedTokens + 12450).toLong(), durationMillis = 950)
+    val animatedCompressionPct = rememberAnimatedCountFloat(89.3f, durationMillis = 850)
+    val animatedHealthyCount = rememberAnimatedCountInt(healthyProviderCount, durationMillis = 700)
+    val animatedOpenCount = rememberAnimatedCountInt(openCircuits, durationMillis = 700)
+    val animatedAvgTtftMs = rememberAnimatedCountInt(avgRouteTtftMs, durationMillis = 850)
+    val intFormatter = remember { NumberFormat.getIntegerInstance(Locale.US) }
 
     LazyColumn(
         modifier = modifier
@@ -159,7 +180,7 @@ fun DashboardScreen(
                         Text("TOTAL FREE POOL BUDGET", color = OmniTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "~1.53 Billion",
+                            String.format(Locale.US, "~%.2f Billion", animatedBudgetBillions),
                             color = OmniCyan,
                             fontSize = 32.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -191,11 +212,21 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Monthly Usage Aggregation", color = OmniTextSecondary, fontSize = 12.sp)
-                        Text("197.8M / 1.53B (12.9%)", color = OmniTextPrimary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                        Text(
+                            String.format(
+                                Locale.US,
+                                "%.1fM / 1.53B (%.1f%%)",
+                                animatedUsedMillions,
+                                animatedMonthlyProgress * 100f
+                            ),
+                            color = OmniTextPrimary,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     LinearProgressIndicator(
-                        progress = { 0.129f },
+                        progress = { animatedMonthlyProgress.coerceIn(0f, 1f) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(8.dp)
@@ -215,21 +246,21 @@ fun DashboardScreen(
             ) {
                 StatItem(
                     title = "RTK TOKENS SAVED",
-                    value = "${totalSavedTokens + 12450} tok",
+                    value = "${intFormatter.format(animatedSavedTokens)} tok",
                     accentColor = OmniGreen,
-                    subValue = "~89.3% avg savings",
+                    subValue = String.format(Locale.US, "~%.1f%% avg savings", animatedCompressionPct),
                     modifier = Modifier.weight(1f)
                 )
                 StatItem(
                     title = "CIRCUIT HEALTH",
-                    value = if (openCircuits == 0) "10/10 OK" else "$openCircuits TRIPPED",
+                    value = if (openCircuits == 0) "$animatedHealthyCount/$totalProviderCount OK" else "$animatedOpenCount TRIPPED",
                     accentColor = if (openCircuits == 0) OmniCyan else OmniRed,
                     subValue = if (openCircuits == 0) "All breakers closed" else "Auto-failover active",
                     modifier = Modifier.weight(1f)
                 )
                 StatItem(
                     title = "AVG ROUTE TTFT",
-                    value = "142 ms",
+                    value = "$animatedAvgTtftMs ms",
                     accentColor = OmniPurple,
                     subValue = "Sub-second stream",
                     modifier = Modifier.weight(1f)
@@ -283,7 +314,7 @@ fun DashboardScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "View token savings trends, provider shares & efficiency rings",
+                                "Open Dashboard analytics, token savings trends & CSV export",
                                 color = OmniTextSecondary,
                                 fontSize = 11.sp
                             )
@@ -440,7 +471,8 @@ fun DashboardScreen(
         }
 
         // Pool Items
-        items(pools) { pool ->
+        items(pools, key = { it.id }) { pool ->
+            val animatedPoolUsage = rememberAnimatedCountFloat(pool.usagePercent, durationMillis = 800)
             Surface(
                 color = OmniSurface,
                 shape = RoundedCornerShape(12.dp),
@@ -481,7 +513,7 @@ fun DashboardScreen(
                     ) {
                         Text("Reset in: ${pool.resetTimer}", color = OmniTextSecondary, fontSize = 11.sp)
                         Text(
-                            "${(pool.usagePercent * 100).toInt()}% utilized",
+                            "${(animatedPoolUsage * 100).toInt()}% utilized",
                             color = OmniTextSecondary,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
@@ -489,7 +521,7 @@ fun DashboardScreen(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     LinearProgressIndicator(
-                        progress = { pool.usagePercent },
+                        progress = { animatedPoolUsage.coerceIn(0f, 1f) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)

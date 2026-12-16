@@ -6,7 +6,14 @@ export type UsageTimeframe = "DAYS_7" | "DAYS_30" | "DAYS_90";
 
 export type NavTab = "dashboard" | "usage" | "providers" | "combos" | "playground" | "inspector";
 
-export interface ProviderConfig {
+export interface ProviderRateLimits {
+  rpmLimit: number;
+  tpmLimit: number;
+  dailyTokenCap: number;
+  burstThresholdPercent: number;
+}
+
+export interface ProviderConfig extends ProviderRateLimits {
   id: string;
   userId: string;
   providerId: string;

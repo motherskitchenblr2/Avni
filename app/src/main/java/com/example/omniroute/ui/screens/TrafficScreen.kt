@@ -1,5 +1,8 @@
 package com.example.omniroute.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -25,6 +29,9 @@ import com.example.omniroute.data.model.TelemetryLog
 import com.example.omniroute.ui.OmniRouteViewModel
 import com.example.omniroute.ui.components.TelemetryDetailDialog
 import com.example.omniroute.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun TrafficScreen(
@@ -33,6 +40,36 @@ fun TrafficScreen(
 ) {
     val logs by viewModel.telemetryLogs.collectAsState()
     val selectedLog by viewModel.selectedTelemetry.collectAsState()
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var exportStatusMessage by remember { mutableStateOf<String?>(null) }
+    var exportStatusIsError by remember { mutableStateOf(false) }
+
+    val rawCsvExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val csv = viewModel.buildRawTelemetryCsvContent()
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(csv.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("Unable to open output stream for selected file")
+                    }
+                }
+                result.onSuccess {
+                    exportStatusIsError = false
+                    exportStatusMessage = "Exported ${logs.size} raw telemetry events to CSV."
+                }.onFailure { err ->
+                    exportStatusIsError = true
+                    exportStatusMessage = "Raw CSV export failed: ${err.localizedMessage ?: "unknown error"}"
+                }
+            }
+        }
+    }
 
     selectedLog?.let { log ->
         TelemetryDetailDialog(
@@ -54,7 +91,7 @@ fun TrafficScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text("Traffic Inspector", style = MaterialTheme.typography.headlineLarge, color = OmniTextPrimary)
                 Text("Live request logs, failover events & token metrics", color = OmniTextSecondary, fontSize = 13.sp)
             }
@@ -74,12 +111,94 @@ fun TrafficScreen(
                             .background(OmniGreen)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("LIVE LOGS", color = OmniGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("${logs.size} LOGS", color = OmniGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Raw Telemetry CSV Export Action
+        Button(
+            onClick = {
+                rawCsvExportLauncher.launch(viewModel.suggestedRawTelemetryCsvFilename())
+            },
+            colors = ButtonDefaults.buttonColors(
+                containerColor = OmniCyan.copy(alpha = 0.16f),
+                contentColor = OmniCyan
+            ),
+            border = BorderStroke(1.dp, OmniCyan.copy(alpha = 0.55f)),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("inspector_export_csv_btn")
+        ) {
+            Icon(
+                Icons.Default.FileDownload,
+                contentDescription = "Export Raw Telemetry CSV",
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                "Export Raw Telemetry Logs (CSV)",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (exportStatusMessage != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            val accent = if (exportStatusIsError) OmniRed else OmniGreen
+            Surface(
+                color = accent.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("inspector_csv_status_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = if (exportStatusIsError) Icons.Default.ErrorOutline else Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = exportStatusMessage.orEmpty(),
+                            color = OmniTextPrimary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    IconButton(
+                        onClick = { exportStatusMessage = null },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Dismiss export notice",
+                            tint = OmniTextMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
 
         if (logs.isEmpty()) {
             Box(

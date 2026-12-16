@@ -1,5 +1,6 @@
 package com.example.omniroute.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -31,6 +32,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.omniroute.data.model.ProviderPerformanceMetric
 import com.example.omniroute.data.model.ProviderTrafficShare
 import com.example.omniroute.data.model.TokenSavingsBarGroup
 import com.example.omniroute.ui.theme.*
@@ -523,5 +525,234 @@ fun VariableRadiusRosePieChart(
             center = center,
             style = Stroke(width = 1.dp.toPx())
         )
+    }
+}
+
+/**
+ * Smoothly counts from 0 on initial mount and animates cleanly whenever targetValue changes.
+ */
+@Composable
+fun rememberAnimatedCountFloat(
+    targetValue: Float,
+    durationMillis: Int = 850
+): Float {
+    val animatable = remember { Animatable(0f) }
+    LaunchedEffect(targetValue) {
+        animatable.animateTo(
+            targetValue = targetValue,
+            animationSpec = tween(durationMillis = durationMillis, easing = FastOutSlowInEasing)
+        )
+    }
+    return animatable.value
+}
+
+@Composable
+fun rememberAnimatedCountInt(
+    targetValue: Int,
+    durationMillis: Int = 850
+): Int = rememberAnimatedCountFloat(targetValue.toFloat(), durationMillis).toInt()
+
+@Composable
+fun rememberAnimatedCountLong(
+    targetValue: Long,
+    durationMillis: Int = 850
+): Long {
+    val progress = remember { Animatable(0f) }
+    var previousTarget by remember { mutableLongStateOf(0L) }
+    var startValue by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(targetValue) {
+        startValue = previousTarget
+        progress.snapTo(0f)
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = durationMillis, easing = FastOutSlowInEasing)
+        )
+        previousTarget = targetValue
+    }
+
+    return startValue + ((targetValue - startValue) * progress.value).toLong()
+}
+
+/**
+ * Dual-metric horizontal comparison Canvas chart comparing Median Latency (ms)
+ * and Streaming Throughput (tok/s) across all active LLM providers.
+ */
+@Composable
+fun ProviderLatencyThroughputChart(
+    metrics: List<ProviderPerformanceMetric>,
+    selectedIndex: Int,
+    onSelectProvider: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var played by remember(metrics) { mutableStateOf(false) }
+    LaunchedEffect(metrics) { played = true }
+    val animProgress by animateFloatAsState(
+        targetValue = if (played) 1f else 0f,
+        animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+        label = "perf_chart_anim"
+    )
+    val textMeasurer = rememberTextMeasurer()
+
+    val maxLatency = remember(metrics) {
+        (metrics.maxOfOrNull { it.latencyMs } ?: 300).coerceAtLeast(100).toFloat()
+    }
+    val maxThroughput = remember(metrics) {
+        (metrics.maxOfOrNull { it.throughputTps } ?: 400).coerceAtLeast(100).toFloat()
+    }
+
+    Canvas(
+        modifier = modifier
+            .semantics {
+                contentDescription = "Provider latency versus throughput comparison chart"
+            }
+            .pointerInput(metrics) {
+                detectTapGestures { offset ->
+                    if (metrics.isEmpty()) return@detectTapGestures
+                    val rowHeight = size.height.toFloat() / metrics.size
+                    val idx = (offset.y / rowHeight).toInt().coerceIn(0, metrics.lastIndex)
+                    onSelectProvider(idx)
+                }
+            }
+    ) {
+        if (metrics.isEmpty()) return@Canvas
+
+        val labelColW = 64.dp.toPx()
+        val valueColW = 68.dp.toPx()
+        val barStartX = labelColW + 8.dp.toPx()
+        val barMaxW = (size.width - barStartX - valueColW - 8.dp.toPx()).coerceAtLeast(24f)
+        val rowHeight = size.height / metrics.size
+        val barHeight = 8.dp.toPx()
+        val barGap = 5.dp.toPx()
+
+        val nameStyle = TextStyle(
+            color = OmniTextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold
+        )
+        val selectedNameStyle = TextStyle(
+            color = OmniCyan,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+        val codeStyle = TextStyle(
+            color = OmniTextMuted,
+            fontSize = 9.sp,
+            fontFamily = FontFamily.Monospace
+        )
+        val latencyValStyle = TextStyle(
+            color = OmniCyan,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace
+        )
+        val tpsValStyle = TextStyle(
+            color = OmniMagenta,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace
+        )
+
+        // Subtle vertical reference gridlines at 25%, 50%, 75%, 100%
+        val dash = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
+        listOf(0.25f, 0.5f, 0.75f, 1f).forEach { frac ->
+            val gx = barStartX + barMaxW * frac
+            drawLine(
+                color = OmniBorder.copy(alpha = 0.38f),
+                start = Offset(gx, 0f),
+                end = Offset(gx, size.height),
+                strokeWidth = 0.8.dp.toPx(),
+                pathEffect = dash
+            )
+        }
+
+        metrics.forEachIndexed { idx, item ->
+            val rowTop = idx * rowHeight
+            val isSelected = idx == selectedIndex
+
+            if (isSelected) {
+                drawRoundRect(
+                    color = OmniSurfaceVariant.copy(alpha = 0.6f),
+                    topLeft = Offset(0f, rowTop + 2.dp.toPx()),
+                    size = Size(size.width, rowHeight - 4.dp.toPx()),
+                    cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                )
+            }
+
+            // Provider short name + code on left
+            val shortName = item.providerName.substringBefore(" ")
+            val measuredName = textMeasurer.measure(shortName, if (isSelected) selectedNameStyle else nameStyle)
+            val measuredCode = textMeasurer.measure(item.shortCode, codeStyle)
+            val textBlockH = measuredName.size.height + measuredCode.size.height
+            val textTop = rowTop + (rowHeight - textBlockH) / 2f
+            drawText(
+                textLayoutResult = measuredName,
+                topLeft = Offset(6.dp.toPx(), textTop)
+            )
+            drawText(
+                textLayoutResult = measuredCode,
+                topLeft = Offset(6.dp.toPx(), textTop + measuredName.size.height)
+            )
+
+            // Dual horizontal tracks centered vertically in row
+            val dualH = barHeight * 2 + barGap
+            val topBarY = rowTop + (rowHeight - dualH) / 2f
+            val bottomBarY = topBarY + barHeight + barGap
+
+            // Track backgrounds
+            drawRoundRect(
+                color = OmniCardDeep,
+                topLeft = Offset(barStartX, topBarY),
+                size = Size(barMaxW, barHeight),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            )
+            drawRoundRect(
+                color = OmniCardDeep,
+                topLeft = Offset(barStartX, bottomBarY),
+                size = Size(barMaxW, barHeight),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            )
+
+            // Latency bar (Cyan -> SkyBlue)
+            val latencyRatio = (item.latencyMs / maxLatency).coerceIn(0.06f, 1f) * animProgress
+            val latencyW = (barMaxW * latencyRatio).coerceAtLeast(6.dp.toPx())
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(OmniSkyBlue.copy(alpha = 0.75f), OmniCyan),
+                    startX = barStartX,
+                    endX = barStartX + latencyW
+                ),
+                topLeft = Offset(barStartX, topBarY),
+                size = Size(latencyW, barHeight),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            )
+
+            // Throughput bar (Purple -> Magenta)
+            val tpsRatio = (item.throughputTps / maxThroughput).coerceIn(0.06f, 1f) * animProgress
+            val tpsW = (barMaxW * tpsRatio).coerceAtLeast(6.dp.toPx())
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(OmniPurple.copy(alpha = 0.8f), OmniMagenta),
+                    startX = barStartX,
+                    endX = barStartX + tpsW
+                ),
+                topLeft = Offset(barStartX, bottomBarY),
+                size = Size(tpsW, barHeight),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            )
+
+            // Right-aligned metric readouts
+            val valX = barStartX + barMaxW + 8.dp.toPx()
+            val latLabel = textMeasurer.measure("${item.latencyMs}ms", latencyValStyle)
+            val tpsLabel = textMeasurer.measure("${item.throughputTps} t/s", tpsValStyle)
+            drawText(
+                textLayoutResult = latLabel,
+                topLeft = Offset(valX, topBarY + (barHeight - latLabel.size.height) / 2f)
+            )
+            drawText(
+                textLayoutResult = tpsLabel,
+                topLeft = Offset(valX, bottomBarY + (barHeight - tpsLabel.size.height) / 2f)
+            )
+        }
     }
 }

@@ -11,6 +11,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 enum class NavigationTab(val title: String) {
     DASHBOARD("Dashboard"),
@@ -74,6 +78,9 @@ class OmniRouteViewModel(
     private val _editingProvider = MutableStateFlow<Provider?>(null)
     val editingProvider: StateFlow<Provider?> = _editingProvider.asStateFlow()
 
+    private val _editingRateLimitProvider = MutableStateFlow<Provider?>(null)
+    val editingRateLimitProvider: StateFlow<Provider?> = _editingRateLimitProvider.asStateFlow()
+
     private val _isCreateComboOpen = MutableStateFlow(false)
     val isCreateComboOpen: StateFlow<Boolean> = _isCreateComboOpen.asStateFlow()
 
@@ -110,6 +117,242 @@ class OmniRouteViewModel(
     fun saveProviderKey(providerId: String, key: String) {
         repository.updateProviderApiKey(providerId, key)
         closeEditProvider()
+    }
+
+    fun openRateLimitEditor(provider: Provider) {
+        _editingRateLimitProvider.value = provider
+    }
+
+    fun closeRateLimitEditor() {
+        _editingRateLimitProvider.value = null
+    }
+
+    fun saveProviderRateLimits(
+        providerId: String,
+        rpmLimit: Int,
+        tpmLimit: Int,
+        dailyTokenCap: Int,
+        burstThresholdPercent: Int
+    ) {
+        repository.updateProviderRateLimits(
+            providerId = providerId,
+            rpmLimit = rpmLimit,
+            tpmLimit = tpmLimit,
+            dailyTokenCap = dailyTokenCap,
+            burstThresholdPercent = burstThresholdPercent
+        )
+        closeRateLimitEditor()
+    }
+
+    fun suggestedUsageCsvFilename(): String {
+        val tfSlug = when (_usageTimeframe.value) {
+            UsageTimeframe.DAYS_7 -> "7d"
+            UsageTimeframe.DAYS_30 -> "30d"
+            UsageTimeframe.DAYS_90 -> "90d"
+        }
+        val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        return "omniroute-usage-$tfSlug-$dateStamp.csv"
+    }
+
+    fun buildUsageCsvContent(): String {
+        val snapshot = apiUsageSnapshot.value
+        val logs = telemetryLogs.value
+        val providerMap = providers.value.associateBy { it.id }
+        val isoFormatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val exportedAt = isoFormatter.format(Date())
+
+        fun csvCell(value: Any?): String {
+            val raw = value?.toString().orEmpty()
+            return if (raw.contains(',') || raw.contains('"') || raw.contains('\n') || raw.contains('\r')) {
+                "\"${raw.replace("\"", "\"\"")}\""
+            } else {
+                raw
+            }
+        }
+
+        fun row(vararg cols: Any?): String = cols.joinToString(",") { csvCell(it) }
+
+        val sb = StringBuilder()
+        sb.appendLine("# OmniRoute API Usage Telemetry & Cost Analytics Export")
+        sb.appendLine(row("Section", "Metric", "Value", "Notes"))
+        sb.appendLine(row("Summary", "Exported At (UTC)", exportedAt, "OmniRoute Android"))
+        sb.appendLine(row("Summary", "Timeframe", snapshot.timeframe.label, ""))
+        sb.appendLine(row("Summary", "Total Tokens Saved", snapshot.totalTokensSaved, "RTK + Caveman compression"))
+        sb.appendLine(row("Summary", "Total Routed Requests", snapshot.totalRequests, ""))
+        sb.appendLine(row("Summary", "Estimated Cost Saved (USD)", String.format(Locale.US, "%.2f", snapshot.estCostSavedUsd), "Equivalent commercial API spend"))
+        sb.appendLine(row("Summary", "Avg Compression (%)", String.format(Locale.US, "%.1f", snapshot.avgCompressionPercent), ""))
+        sb.appendLine(row("Summary", "Free-Tier Routed (%)", String.format(Locale.US, "%.1f", snapshot.freeTierRoutedPercent), ""))
+        sb.appendLine()
+
+        sb.appendLine("# Provider Cost, Traffic & Rate-Limit Analytics")
+        sb.appendLine(
+            row(
+                "Provider",
+                "Code",
+                "Requests",
+                "Traffic Share (%)",
+                "Tokens Processed",
+                "Tokens Saved",
+                "Efficiency (%)",
+                "Avg Latency (ms)",
+                "Est Cost Saved (USD)",
+                "RPM Limit",
+                "TPM Limit",
+                "Daily Token Cap",
+                "Burst Failover (%)"
+            )
+        )
+        snapshot.providerShares.forEach { share ->
+            val cfg = providerMap[share.providerId]
+            sb.appendLine(
+                row(
+                    share.providerName,
+                    share.shortCode,
+                    share.requests,
+                    String.format(Locale.US, "%.1f", share.sharePercent),
+                    share.tokensProcessed,
+                    share.tokensSaved,
+                    share.efficiencyPercent,
+                    share.avgLatencyMs,
+                    String.format(Locale.US, "%.2f", share.estCostSavedUsd),
+                    cfg?.rpmLimit ?: "",
+                    cfg?.tpmLimit ?: "",
+                    cfg?.dailyTokenCap ?: "",
+                    cfg?.burstThresholdPercent ?: ""
+                )
+            )
+        }
+        sb.appendLine()
+
+        sb.appendLine("# Period Token Savings Breakdown")
+        sb.appendLine(
+            row(
+                "Period",
+                "RTK Saved (%)",
+                "Cache Hit (%)",
+                "Free Routed (%)",
+                "Total Tokens Saved",
+                "Total Requests"
+            )
+        )
+        snapshot.barGroups.forEach { grp ->
+            sb.appendLine(
+                row(
+                    grp.label,
+                    String.format(Locale.US, "%.1f", grp.rtkSavedPercent),
+                    String.format(Locale.US, "%.1f", grp.cacheHitPercent),
+                    String.format(Locale.US, "%.1f", grp.freeRoutedPercent),
+                    grp.totalTokensSaved,
+                    grp.totalRequests
+                )
+            )
+        }
+        sb.appendLine()
+
+        sb.appendLine("# Live Telemetry Request Logs")
+        sb.appendLine(
+            row(
+                "Timestamp (UTC)",
+                "Endpoint",
+                "Provider",
+                "Model",
+                "Strategy",
+                "Status Code",
+                "Latency (ms)",
+                "Prompt Tokens",
+                "Completion Tokens",
+                "Saved Tokens",
+                "Circuit Breaker",
+                "Fallback Triggered",
+                "Client Agent"
+            )
+        )
+        logs.forEach { log ->
+            sb.appendLine(
+                row(
+                    isoFormatter.format(Date(log.timestampMs)),
+                    log.endpoint,
+                    log.provider,
+                    log.model,
+                    log.strategy,
+                    log.statusCode,
+                    log.latencyMs,
+                    log.promptTokens,
+                    log.completionTokens,
+                    log.savedTokens,
+                    log.circuitBreaker.name,
+                    if (log.fallbackTriggered) "YES" else "NO",
+                    log.clientAgent
+                )
+            )
+        }
+        return sb.toString()
+    }
+
+    fun suggestedRawTelemetryCsvFilename(): String {
+        val dateStamp = SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.US).format(Date())
+        return "omniroute-raw-telemetry-$dateStamp.csv"
+    }
+
+    fun buildRawTelemetryCsvContent(): String {
+        val logs = telemetryLogs.value
+        val isoFormatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+
+        fun csvCell(value: Any?): String {
+            val raw = value?.toString().orEmpty()
+            return if (raw.contains(',') || raw.contains('"') || raw.contains('\n') || raw.contains('\r')) {
+                "\"${raw.replace("\"", "\"\"")}\""
+            } else {
+                raw
+            }
+        }
+
+        fun row(vararg cols: Any?): String = cols.joinToString(",") { csvCell(it) }
+
+        val sb = StringBuilder()
+        sb.appendLine(
+            row(
+                "id",
+                "timestamp_utc",
+                "endpoint",
+                "provider",
+                "model",
+                "strategy",
+                "status_code",
+                "latency_ms",
+                "prompt_tokens",
+                "completion_tokens",
+                "saved_tokens",
+                "circuit_breaker",
+                "fallback_triggered",
+                "client_agent"
+            )
+        )
+        logs.forEach { log ->
+            sb.appendLine(
+                row(
+                    log.id,
+                    isoFormatter.format(Date(log.timestampMs)),
+                    log.endpoint,
+                    log.provider,
+                    log.model,
+                    log.strategy,
+                    log.statusCode,
+                    log.latencyMs,
+                    log.promptTokens,
+                    log.completionTokens,
+                    log.savedTokens,
+                    log.circuitBreaker.name,
+                    log.fallbackTriggered,
+                    log.clientAgent
+                )
+            )
+        }
+        return sb.toString()
     }
 
     fun testProvider(providerId: String) {
@@ -192,6 +435,8 @@ class OmniRouteViewModel(
         val mistralLatency = providerList.find { it.id == "mistral" }?.latencyMs ?: 208
         val groqLatency = providerList.find { it.id == "groq" }?.latencyMs ?: 94
         val deepSeekLatency = providerList.find { it.id == "deepseek" }?.latencyMs ?: 312
+
+        val providerPerformance = buildProviderPerformanceMetrics(logs, providerList)
 
         return when (timeframe) {
             UsageTimeframe.DAYS_7 -> {
@@ -298,6 +543,7 @@ class OmniRouteViewModel(
                             insightSummary = "DeepSeek R1 handles specialized multi-step reasoning tasks under Auto-Combo 13-factor scoring while RTK trims redundant reasoning context."
                         )
                     ),
+                    providerPerformance = providerPerformance,
                     overallSummary = "RTK + Caveman compression saved 3.42M tokens over the last 7 days while 94.8% of traffic stayed inside zero-cost free pools with automatic 429 failover."
                 )
             }
@@ -406,6 +652,7 @@ class OmniRouteViewModel(
                             insightSummary = "DeepSeek R1 routes 15% of complex architectural and debugging prompts, saving 2.32M tokens through Caveman prompt compression."
                         )
                     ),
+                    providerPerformance = providerPerformance,
                     overallSummary = "OmniRoute balanced 48.9K requests across 4 primary free pools with 89.3% RTK token compression, avoiding $412.60 in equivalent commercial API spend."
                 )
             }
@@ -514,9 +761,77 @@ class OmniRouteViewModel(
                             insightSummary = "DeepSeek R1 handled 14% of deep reasoning queries over the quarter with strong cache reuse and minimal token overhead."
                         )
                     ),
+                    providerPerformance = providerPerformance,
                     overallSummary = "Over the last 90 days, OmniRoute compressed 42.65M tokens (90.1% avg) across 138.4K requests—saving an estimated $1,194.20 with 95.6% free-tier routing."
                 )
             }
+        }
+    }
+
+    private fun buildProviderPerformanceMetrics(
+        logs: List<TelemetryLog>,
+        providerList: List<Provider>
+    ): List<ProviderPerformanceMetric> {
+        val baselineThroughput = mapOf(
+            "groq" to 386,
+            "gemini" to 174,
+            "mistral" to 136,
+            "openrouter" to 118,
+            "deepseek" to 96,
+            "ollama" to 82
+        )
+        val shortCodes = mapOf(
+            "gemini" to "GEM",
+            "mistral" to "MIS",
+            "groq" to "GRQ",
+            "deepseek" to "DSK",
+            "openrouter" to "OPR",
+            "ollama" to "OLL"
+        )
+
+        val source = providerList.ifEmpty {
+            listOf(
+                Provider("gemini", "Google Gemini", ProviderCategory.FREE_TIER, "", isConfigured = true, latencyMs = 178),
+                Provider("mistral", "Mistral AI", ProviderCategory.FREE_TIER, "", isConfigured = true, latencyMs = 208),
+                Provider("groq", "Groq LPU", ProviderCategory.FREE_TIER, "", isConfigured = true, latencyMs = 94),
+                Provider("deepseek", "DeepSeek AI", ProviderCategory.OPEN_SOURCE, "", isConfigured = true, latencyMs = 312)
+            )
+        }
+
+        val activeProviders = source.filter { it.isConfigured }.ifEmpty { source }
+
+        return activeProviders.map { prov ->
+            val matchingLogs = logs.filter {
+                it.provider.contains(prov.name.substringBefore(" "), ignoreCase = true) ||
+                    it.provider.contains(prov.id, ignoreCase = true)
+            }
+            val avgLatency = if (matchingLogs.isNotEmpty()) {
+                matchingLogs.map { it.latencyMs }.average().toInt().coerceAtLeast(20)
+            } else {
+                prov.latencyMs.coerceAtLeast(20)
+            }
+            val baseTps = baselineThroughput[prov.id] ?: 125
+            val liveTps = if (matchingLogs.isNotEmpty()) {
+                val samples = matchingLogs.map { log ->
+                    val secs = (log.latencyMs.coerceAtLeast(40)) / 1000.0
+                    (log.completionTokens / secs).toInt().coerceIn(45, 520)
+                }
+                ((samples.average() * 0.65) + (baseTps * 0.35)).toInt()
+            } else {
+                baseTps
+            }
+
+            ProviderPerformanceMetric(
+                providerId = prov.id,
+                providerName = prov.name,
+                shortCode = shortCodes[prov.id] ?: prov.name.take(3).uppercase(Locale.US),
+                latencyMs = avgLatency,
+                throughputTps = liveTps,
+                rpmLimit = prov.rpmLimit,
+                tpmLimit = prov.tpmLimit,
+                circuitState = prov.circuitState,
+                isConfigured = prov.isConfigured
+            )
         }
     }
 }

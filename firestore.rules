@@ -54,7 +54,8 @@ service cloud.firestore {
       return data.keys().hasOnly([
                'userId', 'providerId', 'name', 'category', 'description',
                'configured', 'keyMask', 'circuitState', 'latencyMs',
-               'freeTokensQuota', 'createdAt', 'updatedAt'
+               'freeTokensQuota', 'rpmLimit', 'tpmLimit', 'dailyTokenCap',
+               'burstThresholdPercent', 'createdAt', 'updatedAt'
              ]) &&
              data.userId == userId &&
              data.providerId == providerId &&
@@ -66,6 +67,10 @@ service cloud.firestore {
              isValidCircuitState(data.circuitState) &&
              data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 60000 &&
              data.freeTokensQuota is string && data.freeTokensQuota.size() <= 100 &&
+             (!('rpmLimit' in data) || (data.rpmLimit is int && data.rpmLimit >= 1 && data.rpmLimit <= 100000)) &&
+             (!('tpmLimit' in data) || (data.tpmLimit is int && data.tpmLimit >= 1000 && data.tpmLimit <= 100000000)) &&
+             (!('dailyTokenCap' in data) || (data.dailyTokenCap is int && data.dailyTokenCap >= 10000 && data.dailyTokenCap <= 1000000000)) &&
+             (!('burstThresholdPercent' in data) || (data.burstThresholdPercent is int && data.burstThresholdPercent >= 50 && data.burstThresholdPercent <= 100)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -143,7 +148,9 @@ service cloud.firestore {
                          request.resource.data.createdAt == resource.data.createdAt &&
                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                            'name', 'category', 'description', 'configured',
-                           'keyMask', 'circuitState', 'latencyMs', 'freeTokensQuota', 'updatedAt'
+                           'keyMask', 'circuitState', 'latencyMs', 'freeTokensQuota',
+                           'rpmLimit', 'tpmLimit', 'dailyTokenCap', 'burstThresholdPercent',
+                           'updatedAt'
                          ]);
         allow delete: if isOwner(userId);
       }

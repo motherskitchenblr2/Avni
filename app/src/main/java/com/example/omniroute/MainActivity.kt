@@ -108,11 +108,7 @@ fun OmniRouteApp(
 
     if (currentTab != NavigationTab.DASHBOARD) {
         BackHandler {
-            if (currentTab == NavigationTab.TRAFFIC) {
-                viewModel.setTab(NavigationTab.USAGE)
-            } else {
-                viewModel.setTab(NavigationTab.DASHBOARD)
-            }
+            viewModel.setTab(NavigationTab.DASHBOARD)
         }
     }
 
@@ -217,7 +213,7 @@ fun OmniRouteApp(
                         modifier = Modifier.testTag("bottom_nav_bar")
                     ) {
                         NavigationBarItem(
-                            selected = currentTab == NavigationTab.DASHBOARD,
+                            selected = currentTab == NavigationTab.DASHBOARD || currentTab == NavigationTab.TRAFFIC,
                             onClick = { viewModel.setTab(NavigationTab.DASHBOARD) },
                             icon = { Icon(Icons.Default.Dashboard, contentDescription = "Dashboard") },
                             label = { Text("Dashboard", fontSize = 11.sp) },
@@ -226,9 +222,9 @@ fun OmniRouteApp(
                         )
 
                         NavigationBarItem(
-                            selected = currentTab == NavigationTab.USAGE || currentTab == NavigationTab.TRAFFIC,
+                            selected = currentTab == NavigationTab.USAGE,
                             onClick = { viewModel.setTab(NavigationTab.USAGE) },
-                            icon = { Icon(Icons.Default.BarChart, contentDescription = "API Usage") },
+                            icon = { Icon(Icons.Default.BarChart, contentDescription = "Usage") },
                             label = { Text("Usage", fontSize = 11.sp) },
                             colors = omniBarColors(),
                             modifier = Modifier.testTag("nav_usage")
@@ -289,16 +285,18 @@ private fun OmniRouteScreenContent(
     onSignOut: () -> Unit
 ) {
     when (currentTab) {
-        NavigationTab.DASHBOARD -> DashboardScreen(
+        NavigationTab.DASHBOARD -> UsageDashboardScreen(
             viewModel = viewModel,
-            onNavigateToPlayground = { viewModel.setTab(NavigationTab.PLAYGROUND) },
-            onNavigateToUsage = { viewModel.setTab(NavigationTab.USAGE) },
+            onOpenInspector = { viewModel.setTab(NavigationTab.TRAFFIC) },
             userEmail = userEmail,
             onSignOut = onSignOut
         )
-        NavigationTab.USAGE -> UsageDashboardScreen(
+        NavigationTab.USAGE -> DashboardScreen(
             viewModel = viewModel,
-            onOpenInspector = { viewModel.setTab(NavigationTab.TRAFFIC) }
+            onNavigateToPlayground = { viewModel.setTab(NavigationTab.PLAYGROUND) },
+            onNavigateToUsage = { viewModel.setTab(NavigationTab.DASHBOARD) },
+            userEmail = userEmail,
+            onSignOut = onSignOut
         )
         NavigationTab.PROVIDERS -> ProvidersScreen(viewModel = viewModel)
         NavigationTab.COMBOS -> CombosScreen(viewModel = viewModel)
