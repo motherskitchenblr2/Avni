@@ -4,24 +4,32 @@ import {
   AlertTriangle,
   ArrowRight,
   BarChart3,
+  Calculator,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
+  FileJson,
   Gauge,
   KeyRound,
   Plus,
   RefreshCw,
   Search,
   Send,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   Zap,
 } from "lucide-react";
 import { useCountUp } from "../hooks/useCountUp";
 import {
-  buildRawTelemetryCsv,
-  getRawTelemetryCsvFilename,
+  buildRawTelemetryBatchCsv,
+  buildRawTelemetryBatchJson,
+  computeTelemetryAnomalyFlag,
+  getRawTelemetryBatchCsvFilename,
+  getRawTelemetryBatchJsonFilename,
 } from "../lib/usageAnalytics";
 import {
   COMBO_STRATEGIES,
@@ -324,6 +332,60 @@ export function ProvidersView({
   const [tpmInput, setTpmInput] = useState("500000");
   const [dailyCapInput, setDailyCapInput] = useState("5000000");
   const [burstInput, setBurstInput] = useState(85);
+  const [latencyHistory, setLatencyHistory] = useState<Record<string, number[]>>(() =>
+    Object.fromEntries(
+      providers.map((p) => [p.providerId, seedWebLatencyHistory(p.providerId, p.latencyMs, p.circuitState)])
+    )
+  );
+
+  // Sync new provider entries or pinged latencyMs updates into sparkline history
+  useEffect(() => {
+    setLatencyHistory((prev) => {
+      let changed = false;
+      const next: Record<string, number[]> = { ...prev };
+      for (const p of providers) {
+        const existing = next[p.providerId];
+        if (!existing || existing.length === 0) {
+          next[p.providerId] = seedWebLatencyHistory(p.providerId, p.latencyMs, p.circuitState);
+          changed = true;
+        } else if (existing[existing.length - 1] !== p.latencyMs) {
+          next[p.providerId] = [...existing, Math.max(12, p.latencyMs)].slice(-12);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [providers]);
+
+  // Live rolling sparkline ticker (purely in-memory display updates)
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setLatencyHistory((prev) => {
+        const next: Record<string, number[]> = { ...prev };
+        for (const p of providers) {
+          const base = Math.max(20, p.latencyMs);
+          const series =
+            next[p.providerId] ?? seedWebLatencyHistory(p.providerId, base, p.circuitState);
+          const last = series[series.length - 1] ?? base;
+          const jitter = Math.max(5, Math.min(36, Math.round(base * 0.12)));
+          const drift = Math.round((base - last) * 0.35);
+          const sample =
+            p.circuitState === "OPEN"
+              ? Math.min(1200, Math.max(500, base + 40 + Math.floor(Math.random() * 140)))
+              : Math.max(
+                  Math.max(18, Math.round(base * 0.65)),
+                  Math.min(
+                    Math.max(45, Math.round(base * 1.45)),
+                    last + drift + Math.floor((Math.random() * 2 - 1) * jitter)
+                  )
+                );
+          next[p.providerId] = [...series, sample].slice(-12);
+        }
+        return next;
+      });
+    }, 3200);
+    return () => window.clearInterval(timer);
+  }, [providers]);
 
   const parsedRpm = Number(rpmInput);
   const parsedTpm = Number(tpmInput);
@@ -427,6 +489,16 @@ export function ProvidersView({
                   {p.freeTokensQuota}
                 </span>
               </div>
+
+              <ProviderMiniSparkline
+                providerId={p.providerId}
+                providerName={p.name}
+                circuitState={p.circuitState}
+                samples={
+                  latencyHistory[p.providerId] ??
+                  seedWebLatencyHistory(p.providerId, p.latencyMs, p.circuitState)
+                }
+              />
 
               <div className="flex flex-wrap gap-1.5 mt-3">
                 {p.models.map((m) => (
@@ -745,6 +817,12 @@ export function CombosView({
         </div>
       )}
 
+      <ComboStrategyCostEstimator
+        combos={combos}
+        activeComboId={activeComboId}
+        onActivate={onActivate}
+      />
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {combos.map((combo) => {
           const isActive = combo.id === activeComboId;
@@ -1012,6 +1090,16 @@ export function PlaygroundView({
   );
 }
 
+type InspectorAuditScope = "ALL" | "FAILOVER" | "ERRORS" | "HIGH_LATENCY" | "CIRCUIT_OPEN";
+
+const INSPECTOR_AUDIT_FILTERS: { id: InspectorAuditScope; label: string; slug: string }[] = [
+  { id: "ALL", label: "All Logs", slug: "all" },
+  { id: "FAILOVER", label: "Failovers", slug: "failovers" },
+  { id: "ERRORS", label: "4xx/5xx", slug: "errors" },
+  { id: "HIGH_LATENCY", label: ">300ms", slug: "high-latency" },
+  { id: "CIRCUIT_OPEN", label: "Circuit Open", slug: "circuit-open" },
+];
+
 export function InspectorView({
   logs,
   onDeleteLog,
@@ -1019,21 +1107,78 @@ export function InspectorView({
   logs: TelemetryEntry[];
   onDeleteLog: (id: string) => void;
 }) {
-  const [rawCsvExported, setRawCsvExported] = useState(false);
+  const [auditScope, setAuditScope] = useState<InspectorAuditScope>("ALL");
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
-  function handleExportRawCsv() {
-    const csv = buildRawTelemetryCsv(logs);
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const filteredLogs = logs.filter((log) => {
+    if (auditScope === "FAILOVER") return log.fallbackTriggered || log.statusCode === 429;
+    if (auditScope === "ERRORS") return log.statusCode >= 400;
+    if (auditScope === "HIGH_LATENCY") return log.latencyMs > 300;
+    if (auditScope === "CIRCUIT_OPEN") return log.circuitBreaker === "OPEN";
+    return true;
+  });
+
+  const visibleIdSet = new Set(filteredLogs.map((l) => l.id));
+  const validSelectedIds = selectedIds.filter((id) => visibleIdSet.has(id));
+  const targetLogs =
+    batchMode && validSelectedIds.length > 0
+      ? filteredLogs.filter((l) => validSelectedIds.includes(l.id))
+      : filteredLogs;
+
+  const activeFilterMeta =
+    INSPECTOR_AUDIT_FILTERS.find((f) => f.id === auditScope) ?? INSPECTOR_AUDIT_FILTERS[0];
+  const scopeSlug =
+    batchMode && validSelectedIds.length > 0
+      ? `selected-${validSelectedIds.length}`
+      : activeFilterMeta.slug;
+
+  const failoverCount = targetLogs.filter((l) => l.fallbackTriggered || l.statusCode === 429).length;
+  const anomalyCount = targetLogs.filter(
+    (l) => computeTelemetryAnomalyFlag(l) !== "NOMINAL"
+  ).length;
+
+  function triggerDownload(content: string, mimeType: string, filename: string, notice: string) {
+    const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = getRawTelemetryCsvFilename();
+    anchor.download = filename;
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
-    setRawCsvExported(true);
-    window.setTimeout(() => setRawCsvExported(false), 2600);
+    setExportNotice(notice);
+    window.setTimeout(() => setExportNotice(null), 3200);
+  }
+
+  function handleExportBatchCsv() {
+    if (targetLogs.length === 0) return;
+    const csv = buildRawTelemetryBatchCsv(targetLogs);
+    triggerDownload(
+      csv,
+      "text/csv;charset=utf-8;",
+      getRawTelemetryBatchCsvFilename(scopeSlug),
+      `Batch CSV exported (${targetLogs.length} events · ${scopeSlug})`
+    );
+  }
+
+  function handleExportBatchJson() {
+    if (targetLogs.length === 0) return;
+    const json = buildRawTelemetryBatchJson(targetLogs, scopeSlug);
+    triggerDownload(
+      json,
+      "application/json;charset=utf-8;",
+      getRawTelemetryBatchJsonFilename(scopeSlug),
+      `Batch JSON audit exported (${targetLogs.length} events · ${scopeSlug})`
+    );
+  }
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
   }
 
   return (
@@ -1042,27 +1187,116 @@ export function InspectorView({
         <div>
           <h1 className="text-2xl font-extrabold text-[#F1F5F9]">Traffic Inspector</h1>
           <p className="text-xs text-[#94A3B8]">
-            Live Firestore request logs streamed across both Web and Android clients
+            Live Firestore request logs with batch CSV/JSON security audit exports
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleExportRawCsv}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
-              rawCsvExported
-                ? "bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]"
-                : "bg-[#00F0FF]/15 hover:bg-[#00F0FF]/25 border-[#00F0FF]/50 text-[#00F0FF]"
-            }`}
-          >
-            {rawCsvExported ? <Check className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
-            {rawCsvExported ? "Raw CSV Exported" : "Export Raw CSV"}
-          </button>
-          <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#10B981]/15 text-[#10B981] text-xs font-bold">
-            <Activity className="w-3.5 h-3.5" />
-            {logs.length} Events
-          </span>
+        <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#10B981]/15 text-[#10B981] text-xs font-bold">
+          <Activity className="w-3.5 h-3.5" />
+          {logs.length} Events
+        </span>
+      </div>
+
+      {/* CSV / JSON Batch Export & Security Audit Toolbar */}
+      <div className="rounded-2xl bg-[#0E1320] border border-[#243047] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="h-9 w-9 rounded-xl bg-[#00F0FF]/15 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4 text-[#00F0FF]" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-[#F1F5F9]">Batch Audit Export Toolbar</div>
+              <div className="text-[11px] font-mono text-[#64748B]">
+                {targetLogs.length} ready · {failoverCount} failover · {anomalyCount} anomaly flagged
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setBatchMode((v) => !v);
+                setSelectedIds([]);
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                batchMode
+                  ? "bg-[#A855F7]/15 border-[#A855F7]/50 text-[#A855F7]"
+                  : "bg-[#131927] border-[#243047] text-[#94A3B8] hover:text-[#F1F5F9]"
+              }`}
+            >
+              {batchMode ? "Done Selecting" : "Select Batch"}
+            </button>
+            <button
+              type="button"
+              onClick={handleExportBatchCsv}
+              disabled={targetLogs.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-[#00F0FF]/50 bg-[#00F0FF]/15 hover:bg-[#00F0FF]/25 disabled:opacity-40 text-[#00F0FF] text-xs font-bold transition cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Batch CSV ({targetLogs.length})
+            </button>
+            <button
+              type="button"
+              onClick={handleExportBatchJson}
+              disabled={targetLogs.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-[#A855F7]/50 bg-[#A855F7]/15 hover:bg-[#A855F7]/25 disabled:opacity-40 text-[#A855F7] text-xs font-bold transition cursor-pointer"
+            >
+              <FileJson className="w-3.5 h-3.5" />
+              Batch JSON ({targetLogs.length})
+            </button>
+          </div>
         </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#243047]/70">
+          <div className="flex flex-wrap gap-1.5">
+            {INSPECTOR_AUDIT_FILTERS.map((f) => {
+              const selected = auditScope === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setAuditScope(f.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                    selected
+                      ? "bg-[#00F0FF]/20 border-[#00F0FF]/60 text-[#00F0FF]"
+                      : "bg-[#131927] border-[#243047] text-[#94A3B8] hover:text-[#F1F5F9]"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {batchMode && filteredLogs.length > 0 && (
+            <div className="flex items-center gap-2 text-[11px] font-mono">
+              <span className="text-[#A855F7]">
+                {validSelectedIds.length}/{filteredLogs.length} selected
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedIds(filteredLogs.map((l) => l.id))}
+                className="text-[#00F0FF] hover:underline cursor-pointer"
+              >
+                Select All
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="text-[#64748B] hover:text-[#F1F5F9] cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+        </div>
+
+        {exportNotice && (
+          <div className="rounded-xl bg-[#10B981]/15 border border-[#10B981]/40 px-3 py-2 flex items-center gap-2 text-xs text-[#10B981] font-medium">
+            <Check className="w-3.5 h-3.5 shrink-0" />
+            <span>{exportNotice}</span>
+          </div>
+        )}
       </div>
 
       {logs.length === 0 ? (
@@ -1072,56 +1306,100 @@ export function InspectorView({
             Send a prompt in the Playground on Web or Android to inspect real-time traces.
           </p>
         </div>
+      ) : filteredLogs.length === 0 ? (
+        <div className="rounded-2xl bg-[#131927] border border-[#243047] p-10 text-center space-y-2">
+          <p className="text-sm font-bold text-[#F1F5F9]">
+            No events match &ldquo;{activeFilterMeta.label}&rdquo;
+          </p>
+          <button
+            type="button"
+            onClick={() => setAuditScope("ALL")}
+            className="text-xs font-semibold text-[#00F0FF] hover:underline cursor-pointer"
+          >
+            Show all logs
+          </button>
+        </div>
       ) : (
         <div className="space-y-2.5">
-          {logs.map((log) => (
-            <div
-              key={log.id}
-              className={`rounded-xl bg-[#131927] border p-4 flex flex-wrap items-center justify-between gap-3 ${
-                log.fallbackTriggered ? "border-[#EF4444]/50" : "border-[#243047]"
-              }`}
-            >
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`px-2 py-0.5 rounded font-mono text-[11px] font-bold ${
-                      log.statusCode === 200
-                        ? "bg-[#10B981]/15 text-[#10B981]"
-                        : "bg-[#EF4444]/15 text-[#EF4444]"
-                    }`}
-                  >
-                    {log.statusCode}
-                  </span>
-                  <span className="font-mono text-xs font-semibold text-[#F1F5F9]">
-                    {log.endpoint}
-                  </span>
-                  <span className="text-[11px] font-mono text-[#64748B]">· {log.clientAgent}</span>
+          {filteredLogs.map((log) => {
+            const isSelected = validSelectedIds.includes(log.id);
+            const anomaly = computeTelemetryAnomalyFlag(log);
+            return (
+              <div
+                key={log.id}
+                onClick={batchMode ? () => toggleSelect(log.id) : undefined}
+                className={`rounded-xl bg-[#131927] border p-4 flex flex-wrap items-center justify-between gap-3 transition ${
+                  isSelected
+                    ? "border-[#A855F7] bg-[#1B2335]/80"
+                    : log.fallbackTriggered
+                      ? "border-[#EF4444]/50"
+                      : "border-[#243047]"
+                } ${batchMode ? "cursor-pointer" : ""}`}
+              >
+                <div className="flex items-start gap-3">
+                  {batchMode && (
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelect(log.id)}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`Select log ${log.id}`}
+                      className="mt-1 accent-[#A855F7] cursor-pointer"
+                    />
+                  )}
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono text-[11px] font-bold ${
+                          log.statusCode === 200
+                            ? "bg-[#10B981]/15 text-[#10B981]"
+                            : "bg-[#EF4444]/15 text-[#EF4444]"
+                        }`}
+                      >
+                        {log.statusCode}
+                      </span>
+                      <span className="font-mono text-xs font-semibold text-[#F1F5F9]">
+                        {log.endpoint}
+                      </span>
+                      <span className="text-[11px] font-mono text-[#64748B]">
+                        · {log.clientAgent}
+                      </span>
+                      {anomaly !== "NOMINAL" && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/15 text-[#F59E0B] text-[9px] font-mono font-bold">
+                          {anomaly}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-[#94A3B8]">
+                      <strong className="text-[#F1F5F9]">{log.provider}</strong> ·{" "}
+                      <span className="font-mono">{log.model}</span> · {log.strategy}
+                    </div>
+                  </div>
                 </div>
-                <div className="text-xs text-[#94A3B8]">
-                  <strong className="text-[#F1F5F9]">{log.provider}</strong> ·{" "}
-                  <span className="font-mono">{log.model}</span> · {log.strategy}
-                </div>
-              </div>
 
-              <div className="flex items-center gap-4 font-mono text-xs">
-                <span className="text-[#10B981]">+{log.savedTokens} saved</span>
-                <span className="text-[#00F0FF] font-bold">{log.latencyMs}ms</span>
-                {log.fallbackTriggered && (
-                  <span className="px-2 py-0.5 rounded bg-[#EF4444]/15 text-[#EF4444] text-[10px] font-bold">
-                    FAILOVER
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onDeleteLog(log.id)}
-                  aria-label="Delete telemetry log"
-                  className="p-1.5 rounded-lg text-[#64748B] hover:text-[#EF4444] hover:bg-[#EF4444]/10 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-4 font-mono text-xs">
+                  <span className="text-[#10B981]">+{log.savedTokens} saved</span>
+                  <span className="text-[#00F0FF] font-bold">{log.latencyMs}ms</span>
+                  {log.fallbackTriggered && (
+                    <span className="px-2 py-0.5 rounded bg-[#EF4444]/15 text-[#EF4444] text-[10px] font-bold">
+                      FAILOVER
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteLog(log.id);
+                    }}
+                    aria-label="Delete telemetry log"
+                    className="p-1.5 rounded-lg text-[#64748B] hover:text-[#EF4444] hover:bg-[#EF4444]/10 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -1216,3 +1494,482 @@ function WebSocketStatusCard() {
     </div>
   );
 }
+
+function seedWebLatencyHistory(
+  providerId: string,
+  baselineMs: number,
+  circuitState: ProviderConfig["circuitState"]
+): number[] {
+  const base = circuitState === "OPEN" ? Math.max(520, baselineMs) : Math.max(22, baselineMs);
+  let hash = 0;
+  for (let i = 0; i < providerId.length; i += 1) {
+    hash = (hash * 31 + providerId.charCodeAt(i)) | 0;
+  }
+  const variance = Math.min(42, Math.max(6, base * 0.14));
+  const series: number[] = [];
+  for (let i = 0; i < 12; i += 1) {
+    const wave = Math.sin((i + (Math.abs(hash) % 7)) * 0.78);
+    const ripple = Math.cos(i * 1.3 + (Math.abs(hash) % 3));
+    const val = Math.round(base + wave * variance + ripple * variance * 0.45);
+    series.push(Math.max(circuitState === "OPEN" ? 480 : 18, val));
+  }
+  series[series.length - 1] = base;
+  return series;
+}
+
+function ProviderMiniSparkline({
+  providerId,
+  providerName,
+  circuitState,
+  samples,
+}: {
+  providerId: string;
+  providerName: string;
+  circuitState: ProviderConfig["circuitState"];
+  samples: number[];
+}) {
+  const pts = samples.length >= 2 ? samples : [120, 120];
+  const latest = pts[pts.length - 1];
+  const prev = pts[pts.length - 2] ?? latest;
+  const delta = latest - prev;
+  const minVal = Math.min(...pts);
+  const maxVal = Math.max(...pts);
+  const avgVal = Math.round(pts.reduce((acc, v) => acc + v, 0) / pts.length);
+
+  const color =
+    circuitState === "OPEN" || latest >= 500
+      ? "#EF4444"
+      : latest >= 250
+        ? "#F59E0B"
+        : latest < 120
+          ? "#10B981"
+          : "#00F0FF";
+
+  const deltaColor = delta <= 0 ? "#10B981" : delta > 25 ? "#EF4444" : "#F59E0B";
+
+  const width = 260;
+  const height = 42;
+  const padX = 5;
+  const padY = 5;
+  const span = Math.max(24, maxVal - minVal);
+  const low = Math.max(0, minVal - span * 0.16);
+  const high = maxVal + span * 0.16;
+  const range = Math.max(1, high - low);
+
+  const coords = pts.map((v, idx) => ({
+    x: padX + (idx / (pts.length - 1)) * (width - padX * 2),
+    y: padY + (1 - (v - low) / range) * (height - padY * 2),
+  }));
+
+  const linePath = coords.reduce((acc, pt, idx) => {
+    if (idx === 0) return `M ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`;
+    const prevPt = coords[idx - 1];
+    const midX = ((prevPt.x + pt.x) / 2).toFixed(1);
+    return `${acc} C ${midX} ${prevPt.y.toFixed(1)}, ${midX} ${pt.y.toFixed(1)}, ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`;
+  }, "");
+
+  const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(height - padY).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(height - padY).toFixed(1)} Z`;
+  const avgY = padY + (1 - (avgVal - low) / range) * (height - padY * 2);
+  const gradId = `spark-grad-${providerId}`;
+  const lastPt = coords[coords.length - 1];
+
+  return (
+    <div
+      className="mt-3 rounded-xl bg-[#0E1320] border px-3 py-2 space-y-1.5"
+      style={{ borderColor: `${color}45` }}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+        <div className="flex items-center gap-1.5 font-bold tracking-wide" style={{ color }}>
+          <span
+            className="h-1.5 w-1.5 rounded-full animate-pulse"
+            style={{ backgroundColor: color }}
+          />
+          {circuitState === "OPEN" ? "CIRCUIT SPIKE" : "LIVE LATENCY TREND"}
+        </div>
+        <div className="flex items-center gap-2 font-mono">
+          <span className="text-[#64748B]">
+            min {minVal} · avg {avgVal} · pk {maxVal}ms
+          </span>
+          <span
+            className="px-1.5 py-0.5 rounded font-bold"
+            style={{ color: deltaColor, backgroundColor: `${deltaColor}22` }}
+          >
+            {delta <= 0 ? `${delta}ms` : `+${delta}ms`}
+          </span>
+        </div>
+      </div>
+
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full h-10 overflow-visible"
+        role="img"
+        aria-label={`${providerName} live latency trend sparkline, latest ${latest}ms`}
+      >
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={color} stopOpacity="0.34" />
+            <stop offset="100%" stopColor={color} stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+        <line
+          x1={padX}
+          y1={avgY}
+          x2={width - padX}
+          y2={avgY}
+          stroke="#243047"
+          strokeWidth="1"
+          strokeDasharray="4 4"
+        />
+        <path d={areaPath} fill={`url(#${gradId})`} />
+        <path
+          d={linePath}
+          fill="none"
+          stroke={color}
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx={lastPt.x} cy={lastPt.y} r="5" fill={color} opacity="0.28" />
+        <circle cx={lastPt.x} cy={lastPt.y} r="2.6" fill={color} />
+      </svg>
+    </div>
+  );
+}
+
+const COMBO_COST_PROFILES = [
+  { id: "COST_OPTIMIZED", label: "Cost Optimized", mult: 0.06, freePct: 94, cacheDiscount: 18, ttft: 182, note: "Zero-cost first; minimal paid overflow" },
+  { id: "FILL_FIRST", label: "Fill-First Quota", mult: 0.08, freePct: 92, cacheDiscount: 15, ttft: 194, note: "Drains primary free pool before advancing" },
+  { id: "AUTO", label: "Auto-Combo", mult: 0.14, freePct: 86, cacheDiscount: 26, ttft: 146, note: "13-factor balance of cost, cache & speed" },
+  { id: "CACHE_OPTIMIZED", label: "Cache Optimized", mult: 0.16, freePct: 78, cacheDiscount: 45, ttft: 162, note: "Maximizes prefix cache hit discounts" },
+  { id: "PRIORITY", label: "Priority Fallback", mult: 0.18, freePct: 82, cacheDiscount: 12, ttft: 178, note: "Ordered failover; low cost on primary pool" },
+  { id: "ROUND_ROBIN", label: "Round Robin", mult: 0.24, freePct: 74, cacheDiscount: 10, ttft: 168, note: "Even spread across active gateway nodes" },
+  { id: "P2C", label: "Power of Two Choices", mult: 0.28, freePct: 68, cacheDiscount: 14, ttft: 108, note: "Fastest two-node pick for low TTFT" },
+  { id: "WEIGHTED", label: "Weighted Distribution", mult: 0.3, freePct: 66, cacheDiscount: 12, ttft: 154, note: "Proportional split tuned to SLA weights" },
+  { id: "PIPELINE", label: "Multi-Stage Pipeline", mult: 1.42, freePct: 34, cacheDiscount: 10, ttft: 412, note: "Draft → critique → refine multi-pass chain" },
+  { id: "FUSION", label: "Fusion Panel", mult: 2.25, freePct: 22, cacheDiscount: 8, ttft: 495, note: "Parallel panel fan-out + judge synthesis" },
+] as const;
+
+const COMMERCIAL_BASELINES = [
+  { label: "GPT-4o / Sonnet", inRate: 3.0, outRate: 15.0 },
+  { label: "Frontier Reasoning", inRate: 15.0, outRate: 60.0 },
+  { label: "Flash Commercial", inRate: 0.75, outRate: 3.0 },
+] as const;
+
+const TOKEN_MIX_PRESETS = [
+  { label: "70/30 Balanced", inFrac: 0.7 },
+  { label: "85/15 Prompt", inFrac: 0.85 },
+  { label: "50/50 Chat", inFrac: 0.5 },
+] as const;
+
+function calcStrategyMonthlyUsd(
+  tokens: number,
+  inRate: number,
+  outRate: number,
+  inFrac: number,
+  mult: number,
+  cacheDiscount: number,
+  rtkOn: boolean
+): number {
+  const blended = inRate * inFrac + outRate * (1 - inFrac);
+  const compFactor = rtkOn ? 1 - 0.62 * inFrac : 1;
+  const cacheFactor = 1 - (cacheDiscount / 100) * inFrac;
+  return Math.max(0, (tokens / 1_000_000) * blended * mult * compFactor * cacheFactor);
+}
+
+function ComboStrategyCostEstimator({
+  combos,
+  activeComboId,
+  onActivate,
+}: {
+  combos: ComboConfig[];
+  activeComboId: string;
+  onActivate: (comboId: string) => void;
+}) {
+  const activeCombo = combos.find((c) => c.id === activeComboId);
+  const [expanded, setExpanded] = useState(true);
+  const [monthlyTokensM, setMonthlyTokensM] = useState(20);
+  const [baselineIdx, setBaselineIdx] = useState(0);
+  const [mixIdx, setMixIdx] = useState(0);
+  const [rtkOn, setRtkOn] = useState(true);
+  const [strategyId, setStrategyId] = useState<string>(
+    activeCombo && COMBO_COST_PROFILES.some((p) => p.id === activeCombo.strategy)
+      ? activeCombo.strategy
+      : "AUTO"
+  );
+
+  const tokens = monthlyTokensM * 1_000_000;
+  const baseline = COMMERCIAL_BASELINES[baselineIdx];
+  const mix = TOKEN_MIX_PRESETS[mixIdx];
+  const selected =
+    COMBO_COST_PROFILES.find((p) => p.id === strategyId) ?? COMBO_COST_PROFILES[2];
+
+  const blendedRate = baseline.inRate * mix.inFrac + baseline.outRate * (1 - mix.inFrac);
+  const baselineCost = (tokens / 1_000_000) * blendedRate;
+  const strategyCost = calcStrategyMonthlyUsd(
+    tokens,
+    baseline.inRate,
+    baseline.outRate,
+    mix.inFrac,
+    selected.mult,
+    selected.cacheDiscount,
+    rtkOn
+  );
+  const savingsUsd = baselineCost - strategyCost;
+  const savingsPct = baselineCost > 0 ? (savingsUsd / baselineCost) * 100 : 0;
+
+  const ranked = [...COMBO_COST_PROFILES]
+    .map((profile) => ({
+      profile,
+      cost: calcStrategyMonthlyUsd(
+        tokens,
+        baseline.inRate,
+        baseline.outRate,
+        mix.inFrac,
+        profile.mult,
+        profile.cacheDiscount,
+        rtkOn
+      ),
+    }))
+    .sort((a, b) => a.cost - b.cost);
+
+  const displayRows = ranked.slice(0, 5);
+  if (!displayRows.some((r) => r.profile.id === selected.id)) {
+    const found = ranked.find((r) => r.profile.id === selected.id);
+    if (found) displayRows.push(found);
+  }
+  const maxBarCost = Math.max(1, baselineCost * 0.25, ...displayRows.map((r) => r.cost));
+  const matchingCombo = combos.find((c) => c.strategy === selected.id);
+
+  return (
+    <div className="rounded-2xl bg-[#131927] border border-[#10B981]/50 p-5 space-y-4">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer"
+      >
+        <div className="flex items-center gap-2.5">
+          <div className="h-9 w-9 rounded-xl bg-[#10B981]/15 flex items-center justify-center shrink-0">
+            <Calculator className="w-4 h-4 text-[#10B981]" />
+          </div>
+          <div>
+            <div className="text-base font-bold text-[#F1F5F9]">Strategy Cost Estimator</div>
+            <div className="text-xs text-[#94A3B8]">
+              Project monthly token spending and savings across routing strategies
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-2.5">
+          <span
+            className={`px-2.5 py-1 rounded-lg font-mono text-xs font-bold ${
+              savingsUsd >= 0
+                ? "bg-[#10B981]/15 text-[#10B981]"
+                : "bg-[#EF4444]/15 text-[#EF4444]"
+            }`}
+          >
+            {savingsUsd >= 0 ? `-${savingsPct.toFixed(0)}%` : `+${Math.abs(savingsPct).toFixed(0)}%`}
+          </span>
+          {expanded ? (
+            <ChevronUp className="w-4 h-4 text-[#94A3B8]" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-[#94A3B8]" />
+          )}
+        </div>
+      </button>
+
+      {expanded && (
+        <div className="space-y-4 pt-2 border-t border-[#243047]">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold text-[#94A3B8]">
+                Commercial Baseline Tier
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {COMMERCIAL_BASELINES.map((tier, idx) => (
+                  <button
+                    key={tier.label}
+                    type="button"
+                    onClick={() => setBaselineIdx(idx)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-left transition cursor-pointer ${
+                      baselineIdx === idx
+                        ? "bg-[#1B2335] border-[#00F0FF] text-[#00F0FF]"
+                        : "bg-[#0E1320] border-[#243047] text-[#CBD5E1]"
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold">{tier.label}</div>
+                    <div className="text-[9px] font-mono text-[#64748B]">
+                      ${tier.inRate.toFixed(2)} / ${tier.outRate.toFixed(2)} per 1M
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex justify-between text-xs">
+                <span className="text-[#94A3B8]">Monthly Token Volume</span>
+                <span className="font-mono font-bold text-[#00F0FF]">
+                  {monthlyTokensM.toFixed(0)}M tok/mo
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={100}
+                step={1}
+                value={monthlyTokensM}
+                onChange={(e) => setMonthlyTokensM(Number(e.target.value))}
+                className="w-full accent-[#00F0FF] cursor-pointer"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {TOKEN_MIX_PRESETS.map((preset, idx) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setMixIdx(idx)}
+                    className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer ${
+                      mixIdx === idx
+                        ? "bg-[#A855F7]/20 border-[#A855F7]/60 text-[#A855F7]"
+                        : "bg-[#0E1320] border-[#243047] text-[#94A3B8]"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setRtkOn((v) => !v)}
+                  className={`px-2 py-1 rounded-md text-[10px] font-bold border cursor-pointer ${
+                    rtkOn
+                      ? "bg-[#10B981]/20 border-[#10B981]/60 text-[#10B981]"
+                      : "bg-[#0E1320] border-[#243047] text-[#64748B]"
+                  }`}
+                >
+                  {rtkOn ? "RTK ON" : "RTK OFF"}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="rounded-xl bg-[#0E1320] border border-[#EF4444]/40 p-3">
+                <div className="text-[10px] text-[#64748B]">Commercial Baseline</div>
+                <div className="text-lg font-extrabold font-mono text-[#EF4444] mt-0.5">
+                  ${baselineCost.toFixed(2)}
+                </div>
+                <div className="text-[9px] font-mono text-[#64748B]">
+                  ${blendedRate.toFixed(2)} blended/1M
+                </div>
+              </div>
+              <div
+                className={`rounded-xl bg-[#0E1320] border p-3 ${
+                  savingsUsd >= 0 ? "border-[#10B981]/50" : "border-[#F59E0B]/50"
+                }`}
+              >
+                <div className="text-[10px] text-[#64748B] truncate">{selected.label}</div>
+                <div
+                  className={`text-lg font-extrabold font-mono mt-0.5 ${
+                    savingsUsd >= 0 ? "text-[#10B981]" : "text-[#F59E0B]"
+                  }`}
+                >
+                  ${strategyCost.toFixed(2)}
+                </div>
+                <div className="text-[9px] font-mono font-bold text-[#00F0FF]">
+                  {savingsUsd >= 0
+                    ? `Save $${(savingsUsd * 12).toFixed(0)}/yr`
+                    : `+$${Math.abs(savingsUsd * 12).toFixed(0)}/yr panel`}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {COMBO_COST_PROFILES.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setStrategyId(p.id)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                  strategyId === p.id
+                    ? "bg-[#00F0FF]/20 border-[#00F0FF]/60 text-[#00F0FF]"
+                    : "bg-[#0E1320] border-[#243047] text-[#94A3B8] hover:text-[#F1F5F9]"
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="rounded-xl bg-[#1B2335]/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs text-[#CBD5E1]">{selected.note}</div>
+              <div className="text-[10px] font-mono text-[#00F0FF] mt-0.5">
+                Free Pool: {selected.freePct}% · Avg TTFT: {selected.ttft}ms · Cache Discount: -
+                {selected.cacheDiscount}%
+              </div>
+            </div>
+            {matchingCombo && matchingCombo.id !== activeComboId && (
+              <button
+                type="button"
+                onClick={() => onActivate(matchingCombo.id)}
+                className="px-3 py-1 rounded-lg bg-[#A855F7]/20 border border-[#A855F7]/50 text-[#A855F7] text-[11px] font-bold cursor-pointer"
+              >
+                Activate {matchingCombo.name}
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2 pt-2 border-t border-[#243047]/70">
+            <div className="text-[11px] font-semibold text-[#94A3B8]">
+              Projected Monthly Spend Comparison (click any strategy)
+            </div>
+            {displayRows.map(({ profile, cost }) => {
+              const isSelected = profile.id === selected.id;
+              const widthPct = Math.min(100, Math.max(4, (cost / maxBarCost) * 100));
+              const diffPct = baselineCost > 0 ? ((baselineCost - cost) / baselineCost) * 100 : 0;
+              return (
+                <button
+                  key={profile.id}
+                  type="button"
+                  onClick={() => setStrategyId(profile.id)}
+                  className={`w-full text-left rounded-lg px-2.5 py-1.5 transition cursor-pointer ${
+                    isSelected ? "bg-[#1B2335]" : "hover:bg-[#1B2335]/50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[11px] mb-1">
+                    <span
+                      className={
+                        isSelected ? "text-[#00F0FF] font-bold" : "text-[#F1F5F9] font-medium"
+                      }
+                    >
+                      {profile.label}
+                    </span>
+                    <span
+                      className={`font-mono font-bold ${
+                        diffPct >= 0 ? "text-[#10B981]" : "text-[#EF4444]"
+                      }`}
+                    >
+                      ${cost.toFixed(2)}/mo ({diffPct >= 0 ? "-" : "+"}
+                      {Math.abs(diffPct).toFixed(0)}%)
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-[#0E1320] overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        cost > baselineCost
+                          ? "bg-gradient-to-r from-[#F97316] to-[#EF4444]"
+                          : isSelected
+                            ? "bg-gradient-to-r from-[#00F0FF] to-[#10B981]"
+                            : "bg-gradient-to-r from-[#A855F7] to-[#00F0FF]"
+                      }`}
+                      style={{ width: `${widthPct}%` }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

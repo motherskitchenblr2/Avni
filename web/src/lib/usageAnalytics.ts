@@ -524,3 +524,134 @@ export function buildUsageJson(
   };
   return JSON.stringify(payload, null, 2);
 }
+
+export type TelemetryAnomalyFlag =
+  | "CIRCUIT_OPEN"
+  | "FAILOVER_429"
+  | "HTTP_ERROR"
+  | "HIGH_LATENCY"
+  | "NOMINAL";
+
+export function computeTelemetryAnomalyFlag(log: TelemetryEntry): TelemetryAnomalyFlag {
+  if (log.circuitBreaker === "OPEN") return "CIRCUIT_OPEN";
+  if (log.statusCode === 429 || log.fallbackTriggered) return "FAILOVER_429";
+  if (log.statusCode >= 400) return "HTTP_ERROR";
+  if (log.latencyMs > 300) return "HIGH_LATENCY";
+  return "NOMINAL";
+}
+
+function sanitizeScopeSlug(scopeSlug: string): string {
+  return scopeSlug.toLowerCase().replace(/[^a-z0-9_-]/g, "-") || "all";
+}
+
+export function getRawTelemetryBatchCsvFilename(scopeSlug: string): string {
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  return `omniroute-audit-${sanitizeScopeSlug(scopeSlug)}-${dateStamp}.csv`;
+}
+
+export function getRawTelemetryBatchJsonFilename(scopeSlug: string): string {
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  return `omniroute-audit-${sanitizeScopeSlug(scopeSlug)}-${dateStamp}.json`;
+}
+
+export function buildRawTelemetryBatchCsv(logs: TelemetryEntry[]): string {
+  const lines: string[] = [
+    csvRow([
+      "id",
+      "timestamp_utc",
+      "endpoint",
+      "provider",
+      "model",
+      "strategy",
+      "status_code",
+      "latency_ms",
+      "prompt_tokens",
+      "completion_tokens",
+      "saved_tokens",
+      "circuit_breaker",
+      "fallback_triggered",
+      "anomaly_flag",
+      "client_agent",
+    ]),
+  ];
+
+  for (const log of logs) {
+    lines.push(
+      csvRow([
+        log.id,
+        new Date(log.createdAtMs).toISOString(),
+        log.endpoint,
+        log.provider,
+        log.model,
+        log.strategy,
+        log.statusCode,
+        log.latencyMs,
+        log.promptTokens,
+        log.completionTokens,
+        log.savedTokens,
+        log.circuitBreaker,
+        log.fallbackTriggered ? "true" : "false",
+        computeTelemetryAnomalyFlag(log),
+        log.clientAgent,
+      ])
+    );
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+export function buildRawTelemetryBatchJson(
+  logs: TelemetryEntry[],
+  filterScope: string = "all"
+): string {
+  const status200Count = logs.filter((l) => l.statusCode === 200).length;
+  const errorOrFailoverCount = logs.filter(
+    (l) => l.statusCode >= 400 || l.fallbackTriggered
+  ).length;
+  const openCircuitEvents = logs.filter((l) => l.circuitBreaker === "OPEN").length;
+  const highLatencyEvents = logs.filter((l) => l.latencyMs > 300).length;
+  const avgLatencyMs =
+    logs.length > 0
+      ? Math.round(logs.reduce((acc, l) => acc + l.latencyMs, 0) / logs.length)
+      : 0;
+
+  const payload = {
+    schemaVersion: "1.0",
+    exportedAtUtc: new Date().toISOString(),
+    auditContext: {
+      client: "OmniRoute-Web/1.0",
+      filterScope,
+      totalRecords: logs.length,
+      status200Count,
+      errorOrFailoverCount,
+      openCircuitEvents,
+      highLatencyEvents,
+      avgLatencyMs,
+      totalPromptTokens: logs.reduce((acc, l) => acc + l.promptTokens, 0),
+      totalCompletionTokens: logs.reduce((acc, l) => acc + l.completionTokens, 0),
+      totalSavedTokens: logs.reduce((acc, l) => acc + l.savedTokens, 0),
+      providersIncluded: Array.from(new Set(logs.map((l) => l.provider))).sort(),
+      securityNotes: "Zero raw API keys or credentials included in export payload.",
+    },
+    records: logs.map((log) => ({
+      id: log.id,
+      timestampUtc: new Date(log.createdAtMs).toISOString(),
+      endpoint: log.endpoint,
+      provider: log.provider,
+      model: log.model,
+      strategy: log.strategy,
+      statusCode: log.statusCode,
+      latencyMs: log.latencyMs,
+      promptTokens: log.promptTokens,
+      completionTokens: log.completionTokens,
+      savedTokens: log.savedTokens,
+      circuitBreaker: log.circuitBreaker,
+      fallbackTriggered: log.fallbackTriggered,
+      anomalyFlag: computeTelemetryAnomalyFlag(log),
+      clientAgent: log.clientAgent,
+    })),
+  };
+
+  return JSON.stringify(payload, null, 2);
+}
+

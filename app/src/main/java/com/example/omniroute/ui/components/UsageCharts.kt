@@ -756,3 +756,105 @@ fun ProviderLatencyThroughputChart(
         }
     }
 }
+
+/**
+ * Compact real-time mini sparkline chart for per-provider historical latency trends.
+ * Dynamically scales vertically to reveal subtle jitter as well as spikes.
+ */
+@Composable
+fun ProviderMiniSparklineChart(
+    samples: List<Int>,
+    lineColor: Color,
+    modifier: Modifier = Modifier,
+    accessibilityLabel: String = "Provider historical latency trend sparkline"
+) {
+    Canvas(
+        modifier = modifier.semantics { contentDescription = accessibilityLabel }
+    ) {
+        if (samples.size < 2) return@Canvas
+
+        val padX = 5.dp.toPx()
+        val padY = 5.dp.toPx()
+        val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
+        val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
+
+        val minRaw = samples.minOrNull()?.toFloat() ?: 0f
+        val maxRaw = samples.maxOrNull()?.toFloat() ?: 100f
+        val span = (maxRaw - minRaw).coerceAtLeast(24f)
+        val minVal = (minRaw - span * 0.16f).coerceAtLeast(0f)
+        val maxVal = maxRaw + span * 0.16f
+        val range = (maxVal - minVal).coerceAtLeast(1f)
+
+        // Dashed average latency baseline
+        val avgVal = samples.average().toFloat()
+        val avgY = padY + chartH * (1f - ((avgVal - minVal) / range).coerceIn(0f, 1f))
+        drawLine(
+            color = OmniBorder.copy(alpha = 0.65f),
+            start = Offset(padX, avgY),
+            end = Offset(size.width - padX, avgY),
+            strokeWidth = 0.9.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+        )
+
+        val stepX = chartW / (samples.size - 1)
+        val coords = samples.mapIndexed { idx, value ->
+            val norm = ((value.toFloat() - minVal) / range).coerceIn(0f, 1f)
+            Offset(padX + idx * stepX, padY + chartH * (1f - norm))
+        }
+
+        val linePath = Path().apply {
+            moveTo(coords.first().x, coords.first().y)
+            for (i in 1 until coords.size) {
+                val prev = coords[i - 1]
+                val curr = coords[i]
+                val midX = (prev.x + curr.x) / 2f
+                cubicTo(midX, prev.y, midX, curr.y, curr.x, curr.y)
+            }
+        }
+
+        val fillPath = Path().apply {
+            addPath(linePath)
+            lineTo(coords.last().x, size.height - padY)
+            lineTo(coords.first().x, size.height - padY)
+            close()
+        }
+
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(lineColor.copy(alpha = 0.34f), lineColor.copy(alpha = 0.02f)),
+                startY = padY,
+                endY = size.height - padY
+            )
+        )
+
+        drawPath(
+            path = linePath,
+            color = lineColor,
+            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        // Subtle intermediate nodes for visual telemetry precision
+        for (i in 0 until coords.lastIndex) {
+            drawCircle(
+                color = lineColor.copy(alpha = 0.35f),
+                radius = 1.6.dp.toPx(),
+                center = coords[i]
+            )
+        }
+
+        // Glowing live endpoint dot
+        val last = coords.last()
+        drawCircle(
+            color = lineColor.copy(alpha = 0.28f),
+            radius = 5.5.dp.toPx(),
+            center = last
+        )
+        drawCircle(
+            color = lineColor,
+            radius = 2.6.dp.toPx(),
+            center = last
+        )
+    }
+}
+

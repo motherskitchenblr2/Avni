@@ -29,6 +29,7 @@ import com.example.omniroute.ui.OmniRouteViewModel
 import com.example.omniroute.ui.components.CircuitBadge
 import com.example.omniroute.ui.components.EditApiKeyDialog
 import com.example.omniroute.ui.components.EditRateLimitDialog
+import com.example.omniroute.ui.components.ProviderMiniSparklineChart
 import com.example.omniroute.ui.theme.*
 import java.util.Locale
 
@@ -42,6 +43,7 @@ fun ProvidersScreen(
     val selectedCategory by viewModel.selectedCategory.collectAsState()
     val editingProvider by viewModel.editingProvider.collectAsState()
     val editingRateLimitProvider by viewModel.editingRateLimitProvider.collectAsState()
+    val latencyHistoryMap by viewModel.providerLatencyHistory.collectAsState()
 
     editingProvider?.let { provider ->
         EditApiKeyDialog(
@@ -165,8 +167,11 @@ fun ProvidersScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(providers, key = { it.id }) { provider ->
+                val history = latencyHistoryMap[provider.id]
+                    ?: listOf(provider.latencyMs, provider.latencyMs)
                 ProviderItemCard(
                     provider = provider,
+                    latencyHistory = history,
                     onEditKey = { viewModel.openEditProvider(provider) },
                     onEditRateLimits = { viewModel.openRateLimitEditor(provider) },
                     onTestPing = { viewModel.testProvider(provider.id) }
@@ -179,6 +184,7 @@ fun ProvidersScreen(
 @Composable
 private fun ProviderItemCard(
     provider: Provider,
+    latencyHistory: List<Int>,
     onEditKey: () -> Unit,
     onEditRateLimits: () -> Unit,
     onTestPing: () -> Unit
@@ -245,6 +251,102 @@ private fun ProviderItemCard(
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Real-Time Historical Latency Trend Sparkline
+            val sparklineSamples = remember(latencyHistory, provider.latencyMs) {
+                if (latencyHistory.size >= 2) latencyHistory else listOf(provider.latencyMs, provider.latencyMs)
+            }
+            val latestMs = sparklineSamples.last()
+            val prevMs = sparklineSamples.getOrElse(sparklineSamples.lastIndex - 1) { latestMs }
+            val deltaMs = latestMs - prevMs
+            val minMs = sparklineSamples.minOrNull() ?: latestMs
+            val avgMs = sparklineSamples.average().toInt()
+            val maxMs = sparklineSamples.maxOrNull() ?: latestMs
+            val trendColor = when {
+                provider.circuitState == CircuitState.OPEN || latestMs >= 500 -> OmniRed
+                latestMs >= 250 -> OmniYellow
+                latestMs < 120 -> OmniGreen
+                else -> OmniCyan
+            }
+            val deltaColor = if (deltaMs <= 0) OmniGreen else if (deltaMs > 25) OmniRed else OmniYellow
+
+            Surface(
+                color = OmniCardDeep,
+                shape = RoundedCornerShape(10.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    trendColor.copy(alpha = if (provider.circuitState == CircuitState.OPEN) 0.5f else 0.28f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("provider_sparkline_card_${provider.id}")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(trendColor)
+                            )
+                            Text(
+                                text = if (provider.circuitState == CircuitState.OPEN) "CIRCUIT SPIKE" else "LIVE LATENCY TREND",
+                                color = trendColor,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "min ${minMs} · avg ${avgMs} · pk ${maxMs}ms",
+                                color = OmniTextMuted,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Surface(
+                                color = deltaColor.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = if (deltaMs <= 0) "${deltaMs}ms" else "+${deltaMs}ms",
+                                    color = deltaColor,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    ProviderMiniSparklineChart(
+                        samples = sparklineSamples,
+                        lineColor = trendColor,
+                        accessibilityLabel = "${provider.name} live latency sparkline, latest ${latestMs}ms, average ${avgMs}ms",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .testTag("provider_sparkline_${provider.id}")
                     )
                 }
             }

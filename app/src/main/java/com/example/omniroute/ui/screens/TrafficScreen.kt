@@ -6,9 +6,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -33,6 +35,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private enum class InspectorAuditFilter(val label: String, val slug: String) {
+    ALL("All", "all"),
+    FAILOVER("Failovers", "failovers"),
+    ERRORS("4xx/5xx", "errors"),
+    HIGH_LATENCY(">300ms", "high-latency"),
+    CIRCUIT_OPEN("Circuit Open", "circuit-open")
+}
+
 @Composable
 fun TrafficScreen(
     viewModel: OmniRouteViewModel,
@@ -46,14 +56,64 @@ fun TrafficScreen(
     var exportStatusMessage by remember { mutableStateOf<String?>(null) }
     var exportStatusIsError by remember { mutableStateOf(false) }
 
+    var activeFilter by remember { mutableStateOf(InspectorAuditFilter.ALL) }
+    var batchSelectMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val filteredLogs = remember(logs, activeFilter) {
+        when (activeFilter) {
+            InspectorAuditFilter.ALL -> logs
+            InspectorAuditFilter.FAILOVER -> logs.filter { it.fallbackTriggered || it.statusCode == 429 }
+            InspectorAuditFilter.ERRORS -> logs.filter { it.statusCode >= 400 }
+            InspectorAuditFilter.HIGH_LATENCY -> logs.filter { it.latencyMs > 300 }
+            InspectorAuditFilter.CIRCUIT_OPEN -> logs.filter { it.circuitBreaker == CircuitState.OPEN }
+        }
+    }
+
+    // Keep selection valid if logs are deleted or filtered out
+    val validSelectedIds = remember(selectedIds, filteredLogs) {
+        val visibleIds = filteredLogs.mapTo(mutableSetOf()) { it.id }
+        selectedIds.intersect(visibleIds)
+    }
+
+    val exportTargetLogs = remember(filteredLogs, validSelectedIds, batchSelectMode) {
+        if (batchSelectMode && validSelectedIds.isNotEmpty()) {
+            filteredLogs.filter { it.id in validSelectedIds }
+        } else {
+            filteredLogs
+        }
+    }
+
+    val anomalyCount = remember(exportTargetLogs) {
+        exportTargetLogs.count {
+            it.circuitBreaker == CircuitState.OPEN || it.fallbackTriggered || it.statusCode >= 400 || it.latencyMs > 300
+        }
+    }
+    val failoverCount = remember(exportTargetLogs) {
+        exportTargetLogs.count { it.fallbackTriggered || it.statusCode == 429 }
+    }
+
+    val exportScopeLabel = remember(activeFilter, validSelectedIds, batchSelectMode) {
+        if (batchSelectMode && validSelectedIds.isNotEmpty()) {
+            "selected-${validSelectedIds.size}"
+        } else {
+            activeFilter.slug
+        }
+    }
+
+    val pendingExportLogs by rememberUpdatedState(exportTargetLogs)
+    val pendingScopeLabel by rememberUpdatedState(exportScopeLabel)
+
     val rawCsvExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         if (uri != null) {
+            val batch = pendingExportLogs
+            val scopeText = pendingScopeLabel
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
-                        val csv = viewModel.buildRawTelemetryCsvContent()
+                        val csv = viewModel.buildRawTelemetryCsvContentForLogs(batch)
                         context.contentResolver.openOutputStream(uri)?.use { out ->
                             out.write(csv.toByteArray(Charsets.UTF_8))
                             out.flush()
@@ -62,10 +122,40 @@ fun TrafficScreen(
                 }
                 result.onSuccess {
                     exportStatusIsError = false
-                    exportStatusMessage = "Exported ${logs.size} raw telemetry events to CSV."
+                    exportStatusMessage = "Batch CSV exported: ${batch.size} logs ($scopeText) with anomaly flags."
                 }.onFailure { err ->
                     exportStatusIsError = true
-                    exportStatusMessage = "Raw CSV export failed: ${err.localizedMessage ?: "unknown error"}"
+                    exportStatusMessage = "Batch CSV export failed: ${err.localizedMessage ?: "unknown error"}"
+                }
+            }
+        }
+    }
+
+    val rawJsonExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val batch = pendingExportLogs
+            val scopeText = pendingScopeLabel
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val json = viewModel.buildRawTelemetryJsonContent(
+                            targetLogs = batch,
+                            filterSummary = scopeText
+                        )
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("Unable to open output stream for selected file")
+                    }
+                }
+                result.onSuccess {
+                    exportStatusIsError = false
+                    exportStatusMessage = "Batch JSON audit exported: ${batch.size} logs ($scopeText) with security metadata."
+                }.onFailure { err ->
+                    exportStatusIsError = true
+                    exportStatusMessage = "Batch JSON export failed: ${err.localizedMessage ?: "unknown error"}"
                 }
             }
         }
@@ -93,7 +183,7 @@ fun TrafficScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Traffic Inspector", style = MaterialTheme.typography.headlineLarge, color = OmniTextPrimary)
-                Text("Live request logs, failover events & token metrics", color = OmniTextSecondary, fontSize = 13.sp)
+                Text("Live request logs, failover events & security auditing", color = OmniTextSecondary, fontSize = 13.sp)
             }
 
             Surface(
@@ -118,34 +208,224 @@ fun TrafficScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Raw Telemetry CSV Export Action
-        Button(
-            onClick = {
-                rawCsvExportLauncher.launch(viewModel.suggestedRawTelemetryCsvFilename())
-            },
-            colors = ButtonDefaults.buttonColors(
-                containerColor = OmniCyan.copy(alpha = 0.16f),
-                contentColor = OmniCyan
-            ),
-            border = BorderStroke(1.dp, OmniCyan.copy(alpha = 0.55f)),
-            shape = RoundedCornerShape(12.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        // CSV / JSON Batch Export & Security Audit Toolbar
+        Surface(
+            color = OmniCardDeep,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, OmniBorder),
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .testTag("inspector_export_csv_btn")
+                .testTag("inspector_batch_export_toolbar")
         ) {
-            Icon(
-                Icons.Default.FileDownload,
-                contentDescription = "Export Raw Telemetry CSV",
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                "Export Raw Telemetry Logs (CSV)",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Security,
+                            contentDescription = "Audit Export Toolbar",
+                            tint = OmniCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column {
+                            Text(
+                                "Batch Audit Export",
+                                color = OmniTextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "${exportTargetLogs.size} ready · $failoverCount failover · $anomalyCount flagged",
+                                color = OmniTextMuted,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+
+                    TextButton(
+                        onClick = {
+                            batchSelectMode = !batchSelectMode
+                            if (!batchSelectMode) selectedIds = emptySet()
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("inspector_batch_select_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (batchSelectMode) Icons.Default.CheckBox else Icons.Default.Checklist,
+                            contentDescription = null,
+                            tint = if (batchSelectMode) OmniPurple else OmniTextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (batchSelectMode) "Done" else "Select Batch",
+                            color = if (batchSelectMode) OmniPurple else OmniTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                // Audit Scope Filter Chips
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    InspectorAuditFilter.entries.forEach { filter ->
+                        val isSelected = activeFilter == filter
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { activeFilter = filter },
+                            label = {
+                                Text(
+                                    filter.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = OmniCyan.copy(alpha = 0.22f),
+                                selectedLabelColor = OmniCyan,
+                                containerColor = OmniSurface,
+                                labelColor = OmniTextSecondary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isSelected,
+                                borderColor = OmniBorder,
+                                selectedBorderColor = OmniCyan.copy(alpha = 0.65f)
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("inspector_filter_${filter.slug}")
+                        )
+                    }
+                }
+
+                // Multi-select batch controls bar
+                if (batchSelectMode && filteredLogs.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${validSelectedIds.size} of ${filteredLogs.size} selected",
+                            color = OmniPurple,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = { selectedIds = filteredLogs.mapTo(mutableSetOf()) { it.id } },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("inspector_select_all_btn")
+                            ) {
+                                Text("Select All", color = OmniCyan, fontSize = 11.sp)
+                            }
+                            TextButton(
+                                onClick = { selectedIds = emptySet() },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("inspector_clear_selection_btn")
+                            ) {
+                                Text("Clear", color = OmniTextMuted, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Dual CSV & JSON Batch Export Buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            rawCsvExportLauncher.launch(viewModel.suggestedInspectorBatchCsvFilename(exportScopeLabel))
+                        },
+                        enabled = exportTargetLogs.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = OmniCyan.copy(alpha = 0.16f),
+                            contentColor = OmniCyan,
+                            disabledContainerColor = OmniSurface,
+                            disabledContentColor = OmniTextMuted
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (exportTargetLogs.isNotEmpty()) OmniCyan.copy(alpha = 0.55f) else OmniBorder
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("inspector_export_csv_btn")
+                    ) {
+                        Icon(
+                            Icons.Default.FileDownload,
+                            contentDescription = "Export Batch Telemetry CSV",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            "Batch CSV (${exportTargetLogs.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            rawJsonExportLauncher.launch(viewModel.suggestedInspectorBatchJsonFilename(exportScopeLabel))
+                        },
+                        enabled = exportTargetLogs.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = OmniPurple.copy(alpha = 0.18f),
+                            contentColor = OmniPurple,
+                            disabledContainerColor = OmniSurface,
+                            disabledContentColor = OmniTextMuted
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (exportTargetLogs.isNotEmpty()) OmniPurple.copy(alpha = 0.6f) else OmniBorder
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("inspector_export_json_btn")
+                    ) {
+                        Icon(
+                            Icons.Default.DataObject,
+                            contentDescription = "Export Batch Telemetry JSON",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            "Batch JSON (${exportTargetLogs.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
 
         if (exportStatusMessage != null) {
@@ -162,7 +442,7 @@ fun TrafficScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -185,20 +465,20 @@ fun TrafficScreen(
                     }
                     IconButton(
                         onClick = { exportStatusMessage = null },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.testTag("inspector_dismiss_export_banner")
                     ) {
                         Icon(
                             Icons.Default.Close,
                             contentDescription = "Dismiss export notice",
                             tint = OmniTextMuted,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         if (logs.isEmpty()) {
             Box(
@@ -214,16 +494,48 @@ fun TrafficScreen(
                     Text("Send a prompt in the Playground to see real-time logs", color = OmniTextMuted, fontSize = 13.sp)
                 }
             }
+        } else if (filteredLogs.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.FilterListOff, contentDescription = null, tint = OmniTextMuted, modifier = Modifier.size(42.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("No logs match '${activeFilter.label}'", color = OmniTextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TextButton(
+                        onClick = { activeFilter = InspectorAuditFilter.ALL },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("Show All Logs", color = OmniCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(logs, key = { it.id }) { log ->
+                items(filteredLogs, key = { it.id }) { log ->
+                    val isSelected = log.id in validSelectedIds
                     TelemetryItemCard(
                         log = log,
-                        onClick = { viewModel.selectTelemetry(log) }
+                        batchSelectMode = batchSelectMode,
+                        isSelected = isSelected,
+                        onToggleSelect = {
+                            selectedIds = if (isSelected) selectedIds - log.id else selectedIds + log.id
+                        },
+                        onClick = {
+                            if (batchSelectMode) {
+                                selectedIds = if (isSelected) selectedIds - log.id else selectedIds + log.id
+                            } else {
+                                viewModel.selectTelemetry(log)
+                            }
+                        }
                     )
                 }
             }
@@ -234,21 +546,46 @@ fun TrafficScreen(
 @Composable
 private fun TelemetryItemCard(
     log: TelemetryLog,
+    batchSelectMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelect: () -> Unit,
     onClick: () -> Unit
 ) {
     Surface(
-        color = OmniSurface,
+        color = if (isSelected) OmniSurfaceElevated else OmniSurface,
         shape = RoundedCornerShape(12.dp),
         border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (log.fallbackTriggered) OmniRed.copy(alpha = 0.5f) else OmniBorder
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = when {
+                isSelected -> OmniPurple
+                log.fallbackTriggered -> OmniRed.copy(alpha = 0.5f)
+                else -> OmniBorder
+            }
         ),
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
             .testTag("telemetry_item_${log.id}")
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (batchSelectMode) 4.dp else 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (batchSelectMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onToggleSelect() },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = OmniPurple,
+                        uncheckedColor = OmniTextMuted,
+                        checkmarkColor = Color.White
+                    ),
+                    modifier = Modifier.testTag("telemetry_checkbox_${log.id}")
+                )
+            }
+            Column(modifier = Modifier.weight(1f).padding(end = if (batchSelectMode) 8.dp else 0.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -322,6 +659,7 @@ private fun TelemetryItemCard(
                         fontFamily = FontFamily.Monospace
                     )
                 }
+            }
             }
         }
     }
