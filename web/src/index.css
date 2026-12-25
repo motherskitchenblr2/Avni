@@ -14,6 +14,21 @@
   --omni-orange: #f97316;
   --omni-red: #ef4444;
   --omni-yellow: #f59e0b;
+  --omni-accent: #00f0ff;
+  --omni-accent-glow: rgba(0, 240, 255, 0.22);
+  --omni-accent-soft: rgba(0, 240, 255, 0.14);
+}
+
+[data-accent="electric-purple"] {
+  --omni-accent: #a855f7;
+  --omni-accent-glow: rgba(168, 85, 247, 0.24);
+  --omni-accent-soft: rgba(168, 85, 247, 0.15);
+}
+
+[data-accent="emerald-green"] {
+  --omni-accent: #10b981;
+  --omni-accent-glow: rgba(16, 185, 129, 0.24);
+  --omni-accent-soft: rgba(16, 185, 129, 0.15);
 }
 
 body {

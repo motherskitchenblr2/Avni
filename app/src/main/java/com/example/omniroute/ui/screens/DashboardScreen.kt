@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import com.example.omniroute.data.model.*
 import com.example.omniroute.data.model.CircuitState
 import com.example.omniroute.ui.OmniRouteViewModel
+import com.example.omniroute.ui.components.AccentThemePickerCard
 import com.example.omniroute.ui.components.CircuitBadge
 import com.example.omniroute.ui.components.OmniCard
 import com.example.omniroute.ui.components.StatItem
@@ -53,6 +54,7 @@ fun DashboardScreen(
     val compressionEnabled by viewModel.compressionEnabled.collectAsState()
     val telemetryLogs by viewModel.telemetryLogs.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
+    val accentTheme by viewModel.accentTheme.collectAsState()
 
     val totalSavedTokens = telemetryLogs.sumOf { it.savedTokens }
     val openCircuits = providers.count { it.circuitState == CircuitState.OPEN }
@@ -167,6 +169,14 @@ fun DashboardScreen(
             }
         }
 
+        // Accent Color Customization Picker
+        item {
+            AccentThemePickerCard(
+                selectedTheme = accentTheme,
+                onSelectTheme = { viewModel.setAccentTheme(it) }
+            )
+        }
+
         // Latency Threshold Alert Banner
         item {
             LatencyThresholdAlertBanner(
@@ -177,9 +187,11 @@ fun DashboardScreen(
 
         // Free Tokens Budget Card
         item {
+            val accentPrimary = MaterialTheme.colorScheme.primary
+            val accentGlow = MaterialTheme.colorScheme.primaryContainer
             OmniCard(
-                borderColor = OmniCyan,
-                glowColor = OmniCyanGlow
+                borderColor = accentPrimary,
+                glowColor = accentGlow
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -191,7 +203,7 @@ fun DashboardScreen(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             String.format(Locale.US, "~%.2f Billion", animatedBudgetBillions),
-                            color = OmniCyan,
+                            color = accentPrimary,
                             fontSize = 32.sp,
                             fontWeight = FontWeight.ExtraBold,
                             fontFamily = FontFamily.Monospace
@@ -200,12 +212,12 @@ fun DashboardScreen(
                     }
 
                     Surface(
-                        color = OmniCyan.copy(alpha = 0.15f),
+                        color = accentPrimary.copy(alpha = 0.15f),
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
                             "Zero Cost",
-                            color = OmniCyan,
+                            color = accentPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -241,7 +253,7 @@ fun DashboardScreen(
                             .fillMaxWidth()
                             .height(8.dp)
                             .clip(RoundedCornerShape(4.dp)),
-                        color = OmniCyan,
+                        color = accentPrimary,
                         trackColor = OmniSurfaceVariant
                     )
                 }

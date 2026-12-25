@@ -1,5 +1,6 @@
 package com.example.omniroute
 
+import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -43,16 +44,33 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
         )
 
+        val prefs = getSharedPreferences("omniroute_prefs", Context.MODE_PRIVATE)
+        val initialAccent = OmniAccentTheme.fromId(
+            prefs.getString("accent_theme", OmniAccentTheme.NEON_CYAN.id)
+        )
+
         setContent {
-            OmniRouteTheme {
-                OmniRouteAuthHost()
+            var currentAccent by remember { mutableStateOf(initialAccent) }
+            OmniRouteTheme(accentTheme = currentAccent) {
+                OmniRouteAuthHost(
+                    initialAccentTheme = initialAccent,
+                    onAccentThemeChanged = { next ->
+                        if (next != currentAccent) {
+                            currentAccent = next
+                            prefs.edit().putString("accent_theme", next.id).apply()
+                        }
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun OmniRouteAuthHost() {
+private fun OmniRouteAuthHost(
+    initialAccentTheme: OmniAccentTheme,
+    onAccentThemeChanged: (OmniAccentTheme) -> Unit
+) {
     val auth = remember { Firebase.auth }
     var currentUser by remember { mutableStateOf(auth.currentUser) }
 
@@ -76,7 +94,10 @@ private fun OmniRouteAuthHost() {
             val factory = remember(user.uid) {
                 viewModelFactory {
                     initializer {
-                        OmniRouteViewModel(OmniRouteRepository(appContext))
+                        OmniRouteViewModel(
+                            repository = OmniRouteRepository(appContext),
+                            initialAccentTheme = initialAccentTheme
+                        )
                     }
                 }
             }
@@ -84,6 +105,10 @@ private fun OmniRouteAuthHost() {
                 key = user.uid,
                 factory = factory
             )
+            val activeAccent by viewModel.accentTheme.collectAsState()
+            LaunchedEffect(activeAccent) {
+                onAccentThemeChanged(activeAccent)
+            }
             OmniRouteApp(
                 viewModel = viewModel,
                 userEmail = user.email,
@@ -308,8 +333,8 @@ private fun OmniRouteScreenContent(
 @Composable
 private fun omniBarColors() = NavigationBarItemDefaults.colors(
     selectedIconColor = OmniBg,
-    selectedTextColor = OmniCyan,
-    indicatorColor = OmniCyan,
+    selectedTextColor = MaterialTheme.colorScheme.primary,
+    indicatorColor = MaterialTheme.colorScheme.primary,
     unselectedIconColor = OmniTextMuted,
     unselectedTextColor = OmniTextMuted
 )
@@ -317,8 +342,8 @@ private fun omniBarColors() = NavigationBarItemDefaults.colors(
 @Composable
 private fun omniRailColors() = NavigationRailItemDefaults.colors(
     selectedIconColor = OmniBg,
-    selectedTextColor = OmniCyan,
-    indicatorColor = OmniCyan,
+    selectedTextColor = MaterialTheme.colorScheme.primary,
+    indicatorColor = MaterialTheme.colorScheme.primary,
     unselectedIconColor = OmniTextMuted,
     unselectedTextColor = OmniTextMuted
 )

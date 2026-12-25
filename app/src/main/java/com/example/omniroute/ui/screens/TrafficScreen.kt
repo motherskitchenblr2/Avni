@@ -57,16 +57,24 @@ fun TrafficScreen(
     var exportStatusIsError by remember { mutableStateOf(false) }
 
     var activeFilter by remember { mutableStateOf(InspectorAuditFilter.ALL) }
+    var searchQuery by remember { mutableStateOf("") }
     var batchSelectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val filteredLogs = remember(logs, activeFilter) {
-        when (activeFilter) {
-            InspectorAuditFilter.ALL -> logs
-            InspectorAuditFilter.FAILOVER -> logs.filter { it.fallbackTriggered || it.statusCode == 429 }
-            InspectorAuditFilter.ERRORS -> logs.filter { it.statusCode >= 400 }
-            InspectorAuditFilter.HIGH_LATENCY -> logs.filter { it.latencyMs > 300 }
-            InspectorAuditFilter.CIRCUIT_OPEN -> logs.filter { it.circuitBreaker == CircuitState.OPEN }
+    val filteredLogs = remember(logs, activeFilter, searchQuery) {
+        val trimmedQuery = searchQuery.trim()
+        logs.filter { log ->
+            val matchesScope = when (activeFilter) {
+                InspectorAuditFilter.ALL -> true
+                InspectorAuditFilter.FAILOVER -> log.fallbackTriggered || log.statusCode == 429
+                InspectorAuditFilter.ERRORS -> log.statusCode >= 400
+                InspectorAuditFilter.HIGH_LATENCY -> log.latencyMs > 300
+                InspectorAuditFilter.CIRCUIT_OPEN -> log.circuitBreaker == CircuitState.OPEN
+            }
+            val matchesSearch = trimmedQuery.isEmpty() ||
+                log.statusCode.toString().contains(trimmedQuery) ||
+                log.provider.contains(trimmedQuery, ignoreCase = true)
+            matchesScope && matchesSearch
         }
     }
 
@@ -274,6 +282,60 @@ fun TrafficScreen(
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Instant Quick-Filter Search (HTTP Status Code & Provider Name)
+                val accentColor = MaterialTheme.colorScheme.primary
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = {
+                        Text(
+                            "Filter by HTTP status (e.g. 200, 429) or provider...",
+                            fontSize = 12.sp,
+                            color = OmniTextMuted
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Quick filter telemetry logs",
+                            tint = if (searchQuery.isNotBlank()) accentColor else OmniTextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.testTag("inspector_quick_search_clear")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Clear,
+                                    contentDescription = "Clear search filter",
+                                    tint = OmniTextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = OmniTextPrimary,
+                        unfocusedTextColor = OmniTextPrimary,
+                        focusedBorderColor = accentColor,
+                        unfocusedBorderColor = OmniBorder,
+                        focusedContainerColor = OmniSurface,
+                        unfocusedContainerColor = OmniSurface
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("inspector_quick_search_input")
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
 
                 // Audit Scope Filter Chips
                 Row(
@@ -504,13 +566,29 @@ fun TrafficScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.FilterListOff, contentDescription = null, tint = OmniTextMuted, modifier = Modifier.size(42.dp))
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text("No logs match '${activeFilter.label}'", color = OmniTextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    val emptyLabel = buildString {
+                        append("No logs match '${activeFilter.label}'")
+                        if (searchQuery.isNotBlank()) {
+                            append(" and '${searchQuery.trim()}'")
+                        }
+                    }
+                    Text(emptyLabel, color = OmniTextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Spacer(modifier = Modifier.height(6.dp))
                     TextButton(
-                        onClick = { activeFilter = InspectorAuditFilter.ALL },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        onClick = {
+                            activeFilter = InspectorAuditFilter.ALL
+                            searchQuery = ""
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("inspector_reset_filters_btn")
                     ) {
-                        Text("Show All Logs", color = OmniCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (searchQuery.isNotBlank()) "Reset Filters" else "Show All Logs",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }

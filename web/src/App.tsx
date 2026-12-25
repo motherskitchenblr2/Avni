@@ -30,6 +30,7 @@ import {
   updateWorkspaceFields,
 } from "./lib/firestoreSync";
 import { AuthGate } from "./components/AuthGate";
+import type { AccentThemeId } from "./components/AccentThemePicker";
 import { UsageDashboardView } from "./components/UsageDashboardView";
 import {
   CombosView,
@@ -87,9 +88,29 @@ export default function App() {
 
 function AuthenticatedConsole({ user }: { user: User }) {
   const [tab, setTab] = useState<NavTab>("dashboard");
+  const [accentTheme, setAccentTheme] = useState<AccentThemeId>(() => {
+    try {
+      const saved = window.localStorage.getItem("omniroute_accent_theme");
+      if (saved === "neon-cyan" || saved === "electric-purple" || saved === "emerald-green") {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return "neon-cyan";
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+
+  function handleSelectAccent(next: AccentThemeId) {
+    setAccentTheme(next);
+    try {
+      window.localStorage.setItem("omniroute_accent_theme", next);
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   const [workspace, setWorkspace] = useState<UserWorkspace>({
     userId: user.uid,
@@ -234,17 +255,26 @@ function AuthenticatedConsole({ user }: { user: User }) {
   }
 
   return (
-    <div className="min-h-screen bg-[#0B0F19] text-[#F1F5F9] flex">
+    <div
+      data-accent={accentTheme}
+      className="min-h-screen bg-[#0B0F19] text-[#F1F5F9] flex"
+    >
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-[#131927] border-r border-[#243047] p-4 justify-between">
         <div className="space-y-6">
           <div className="flex items-center gap-2.5 px-2 pt-1">
-            <div className="h-9 w-9 rounded-xl bg-[#00F0FF]/15 border border-[#00F0FF]/40 flex items-center justify-center">
-              <Router className="w-5 h-5 text-[#00F0FF]" />
+            <div
+              className="h-9 w-9 rounded-xl border flex items-center justify-center"
+              style={{
+                backgroundColor: "var(--omni-accent-soft)",
+                borderColor: "var(--omni-accent)",
+              }}
+            >
+              <Router className="w-5 h-5" style={{ color: "var(--omni-accent)" }} />
             </div>
             <div>
               <div className="text-sm font-extrabold tracking-tight">
-                OmniRoute <span className="text-[#00F0FF]">OS</span>
+                OmniRoute <span style={{ color: "var(--omni-accent)" }}>OS</span>
               </div>
               <div className="text-[10px] font-mono text-[#10B981]">FIREBASE SYNC LIVE</div>
             </div>
@@ -258,11 +288,20 @@ function AuthenticatedConsole({ user }: { user: User }) {
                   key={id}
                   type="button"
                   onClick={() => setTab(id)}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer border ${
                     active
-                      ? "bg-[#00F0FF]/15 text-[#00F0FF] border border-[#00F0FF]/35"
-                      : "text-[#94A3B8] hover:bg-[#1B2335] hover:text-[#F1F5F9]"
+                      ? ""
+                      : "border-transparent text-[#94A3B8] hover:bg-[#1B2335] hover:text-[#F1F5F9]"
                   }`}
+                  style={
+                    active
+                      ? {
+                          backgroundColor: "var(--omni-accent-soft)",
+                          color: "var(--omni-accent)",
+                          borderColor: "var(--omni-accent-glow)",
+                        }
+                      : undefined
+                  }
                 >
                   <Icon className="w-4 h-4" />
                   {label}
@@ -380,6 +419,8 @@ function AuthenticatedConsole({ user }: { user: User }) {
             <UsageDashboardView
               logs={logs}
               providers={providers}
+              accentTheme={accentTheme}
+              onSelectAccentTheme={handleSelectAccent}
               onOpenInspector={() => setTab("inspector")}
             />
           )}
@@ -390,6 +431,8 @@ function AuthenticatedConsole({ user }: { user: User }) {
               providers={providers}
               activeCombo={activeCombo}
               logs={logs}
+              accentTheme={accentTheme}
+              onSelectAccentTheme={handleSelectAccent}
               onToggle429={() =>
                 updateWorkspaceFields(user.uid, { simulate429: !workspace.simulate429 })
               }

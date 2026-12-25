@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.omniroute.data.model.*
 import com.example.omniroute.data.repository.OmniRouteRepository
+import com.example.omniroute.ui.theme.OmniAccentTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,11 +30,15 @@ enum class NavigationTab(val title: String) {
 }
 
 class OmniRouteViewModel(
-    private val repository: OmniRouteRepository
+    private val repository: OmniRouteRepository,
+    initialAccentTheme: OmniAccentTheme = OmniAccentTheme.NEON_CYAN
 ) : ViewModel() {
 
     private val _currentTab = MutableStateFlow(NavigationTab.DASHBOARD)
     val currentTab: StateFlow<NavigationTab> = _currentTab.asStateFlow()
+
+    private val _accentTheme = MutableStateFlow(initialAccentTheme)
+    val accentTheme: StateFlow<OmniAccentTheme> = _accentTheme.asStateFlow()
 
     private val _providerSearchQuery = MutableStateFlow("")
     val providerSearchQuery: StateFlow<String> = _providerSearchQuery.asStateFlow()
@@ -97,6 +102,19 @@ class OmniRouteViewModel(
     private val _providerLatencyHistory = MutableStateFlow<Map<String, List<Int>>>(emptyMap())
     val providerLatencyHistory: StateFlow<Map<String, List<Int>>> = _providerLatencyHistory.asStateFlow()
 
+    // Automated 60-second interval ping checker for active LLM gateways
+    private val _autoPingEnabled = MutableStateFlow(true)
+    val autoPingEnabled: StateFlow<Boolean> = _autoPingEnabled.asStateFlow()
+
+    private val _autoPingCountdownSec = MutableStateFlow(60)
+    val autoPingCountdownSec: StateFlow<Int> = _autoPingCountdownSec.asStateFlow()
+
+    private val _isPingingAll = MutableStateFlow(false)
+    val isPingingAll: StateFlow<Boolean> = _isPingingAll.asStateFlow()
+
+    private val _lastAutoPingTimestampMs = MutableStateFlow<Long?>(null)
+    val lastAutoPingTimestampMs: StateFlow<Long?> = _lastAutoPingTimestampMs.asStateFlow()
+
     init {
         viewModelScope.launch {
             providers.collect { list ->
@@ -155,6 +173,21 @@ class OmniRouteViewModel(
                 }
             }
         }
+
+        // Automated 60-second ping health monitor for all active LLM gateway endpoints
+        viewModelScope.launch {
+            while (isActive) {
+                delay(1000L)
+                if (_autoPingEnabled.value && !_isPingingAll.value) {
+                    val next = _autoPingCountdownSec.value - 1
+                    if (next <= 0) {
+                        pingAllActiveProviders()
+                    } else {
+                        _autoPingCountdownSec.value = next
+                    }
+                }
+            }
+        }
     }
 
     private fun seedLatencyHistory(providerId: String, baselineMs: Int, circuitState: CircuitState): List<Int> {
@@ -181,6 +214,10 @@ class OmniRouteViewModel(
 
     fun setTab(tab: NavigationTab) {
         _currentTab.value = tab
+    }
+
+    fun setAccentTheme(theme: OmniAccentTheme) {
+        _accentTheme.value = theme
     }
 
     fun setUsageTimeframe(timeframe: UsageTimeframe) {
@@ -624,6 +661,33 @@ class OmniRouteViewModel(
 
     fun testProvider(providerId: String) {
         repository.testProviderConnection(providerId)
+    }
+
+    fun toggleAutoPing() {
+        val next = !_autoPingEnabled.value
+        _autoPingEnabled.value = next
+        if (next) {
+            _autoPingCountdownSec.value = 60
+        }
+    }
+
+    fun pingAllActiveProviders() {
+        if (_isPingingAll.value) return
+        viewModelScope.launch {
+            _isPingingAll.value = true
+            try {
+                val all = providers.value
+                val targets = all.filter { it.isConfigured }.ifEmpty { all }
+                targets.forEach { provider ->
+                    repository.testProviderConnection(provider.id)
+                    delay(120L)
+                }
+                _lastAutoPingTimestampMs.value = System.currentTimeMillis()
+            } finally {
+                _autoPingCountdownSec.value = 60
+                _isPingingAll.value = false
+            }
+        }
     }
 
     fun setActiveCombo(combo: Combo) {

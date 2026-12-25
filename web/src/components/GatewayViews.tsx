@@ -1,4 +1,4 @@
-import { useState, useEffect, type FormEvent } from "react";
+import { useState, useEffect, useRef, type FormEvent } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -21,9 +21,11 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  X,
   Zap,
 } from "lucide-react";
 import { useCountUp } from "../hooks/useCountUp";
+import { AccentThemePicker, type AccentThemeId } from "./AccentThemePicker";
 import {
   buildRawTelemetryBatchCsv,
   buildRawTelemetryBatchJson,
@@ -50,6 +52,8 @@ export function DashboardView({
   providers,
   activeCombo,
   logs,
+  accentTheme,
+  onSelectAccentTheme,
   onToggle429,
   onResetCircuits,
   onNavigateUsage,
@@ -59,6 +63,8 @@ export function DashboardView({
   providers: ProviderConfig[];
   activeCombo: ComboConfig | undefined;
   logs: TelemetryEntry[];
+  accentTheme: AccentThemeId;
+  onSelectAccentTheme: (id: AccentThemeId) => void;
   onToggle429: () => void;
   onResetCircuits: () => void;
   onNavigateUsage: () => void;
@@ -97,26 +103,43 @@ export function DashboardView({
         </h1>
       </div>
 
+      <AccentThemePicker selected={accentTheme} onSelect={onSelectAccentTheme} />
+
       <LatencyThresholdAlertBanner
         providers={providers}
         onResetCircuits={onResetCircuits}
       />
 
       {/* Free Tokens Budget Card */}
-      <div className="rounded-2xl bg-[#131927] border border-[#00F0FF]/50 p-6 shadow-lg shadow-[#00F0FF]/5">
+      <div
+        className="rounded-2xl bg-[#131927] border p-6 shadow-lg"
+        style={{
+          borderColor: "var(--omni-accent)",
+          boxShadow: "0 10px 30px -10px var(--omni-accent-glow)",
+        }}
+      >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="text-xs font-bold text-[#64748B] tracking-wider">
               TOTAL FREE POOL BUDGET
             </div>
-            <div className="text-3xl sm:text-4xl font-extrabold font-mono text-[#00F0FF] mt-1">
+            <div
+              className="text-3xl sm:text-4xl font-extrabold font-mono mt-1"
+              style={{ color: "var(--omni-accent)" }}
+            >
               ~{animatedBudgetBillions.toFixed(2)} Billion
             </div>
             <div className="text-xs text-[#94A3B8] mt-1">
               Free Tokens / Month (43 Pools / 516 Models)
             </div>
           </div>
-          <span className="px-3 py-1 rounded-lg bg-[#00F0FF]/15 text-[#00F0FF] text-xs font-bold">
+          <span
+            className="px-3 py-1 rounded-lg text-xs font-bold"
+            style={{
+              backgroundColor: "var(--omni-accent-soft)",
+              color: "var(--omni-accent)",
+            }}
+          >
             Zero Cost
           </span>
         </div>
@@ -130,8 +153,11 @@ export function DashboardView({
           </div>
           <div className="h-2.5 rounded-full bg-[#1B2335] overflow-hidden">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-[#00F0FF] to-[#A855F7]"
-              style={{ width: `${Math.min(100, animatedUsagePercent)}%` }}
+              className="h-full rounded-full"
+              style={{
+                width: `${Math.min(100, animatedUsagePercent)}%`,
+                backgroundImage: "linear-gradient(to right, var(--omni-accent), #A855F7)",
+              }}
             />
           </div>
         </div>
@@ -332,11 +358,53 @@ export function ProvidersView({
   const [tpmInput, setTpmInput] = useState("500000");
   const [dailyCapInput, setDailyCapInput] = useState("5000000");
   const [burstInput, setBurstInput] = useState(85);
+  const [autoPingEnabled, setAutoPingEnabled] = useState(true);
+  const [autoPingCountdown, setAutoPingCountdown] = useState(60);
+  const [isPingingAll, setIsPingingAll] = useState(false);
+  const [lastAutoPingAt, setLastAutoPingAt] = useState<string>("Pending");
   const [latencyHistory, setLatencyHistory] = useState<Record<string, number[]>>(() =>
     Object.fromEntries(
       providers.map((p) => [p.providerId, seedWebLatencyHistory(p.providerId, p.latencyMs, p.circuitState)])
     )
   );
+  const providersRef = useRef(providers);
+  const onPingRef = useRef(onPing);
+  const isPingingRef = useRef(false);
+  providersRef.current = providers;
+  onPingRef.current = onPing;
+
+  function triggerPingAll() {
+    if (isPingingRef.current) return;
+    isPingingRef.current = true;
+    setIsPingingAll(true);
+    const all = providersRef.current;
+    const targets = all.filter((p) => p.configured);
+    const pool = targets.length > 0 ? targets : all;
+    pool.forEach((p, idx) => {
+      window.setTimeout(() => onPingRef.current(p.providerId), idx * 120);
+    });
+    window.setTimeout(() => {
+      setLastAutoPingAt(new Date().toLocaleTimeString([], { hour12: false }));
+      setAutoPingCountdown(60);
+      isPingingRef.current = false;
+      setIsPingingAll(false);
+    }, Math.max(250, pool.length * 140));
+  }
+
+  // Automated 60-second interval ping checker for active LLM endpoints
+  useEffect(() => {
+    if (!autoPingEnabled) return;
+    const interval = window.setInterval(() => {
+      setAutoPingCountdown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [autoPingEnabled]);
+
+  useEffect(() => {
+    if (autoPingEnabled && autoPingCountdown === 0) {
+      triggerPingAll();
+    }
+  }, [autoPingEnabled, autoPingCountdown]);
 
   // Sync new provider entries or pinged latencyMs updates into sparkline history
   useEffect(() => {
@@ -426,6 +494,75 @@ export function ProvidersView({
         <span className="px-3 py-1.5 rounded-xl bg-[#00F0FF]/15 text-[#00F0FF] text-xs font-bold">
           {filtered.length} Active Nodes
         </span>
+      </div>
+
+      {/* Automated 60-Second Ping Health Monitor */}
+      <div
+        className="rounded-2xl bg-[#0E1320] border p-4 space-y-3"
+        style={{ borderColor: autoPingEnabled ? "rgba(16, 185, 129, 0.4)" : "#243047" }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                isPingingAll
+                  ? "bg-[#00F0FF] animate-ping"
+                  : autoPingEnabled
+                    ? "bg-[#10B981] animate-pulse"
+                    : "bg-[#64748B]"
+              }`}
+            />
+            <div>
+              <div className="text-sm font-bold text-[#F1F5F9]">
+                {isPingingAll ? "Pinging Active Gateways..." : "Auto-Ping Monitor · 60s"}
+              </div>
+              <div className="text-[11px] font-mono text-[#64748B]">
+                {autoPingEnabled
+                  ? `Next ping in ${autoPingCountdown}s · ${providers.filter((p) => p.configured).length || providers.length} active · Last ${lastAutoPingAt}`
+                  : `Paused · ${providers.filter((p) => p.configured).length || providers.length} active · Last ${lastAutoPingAt}`}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={triggerPingAll}
+              disabled={isPingingAll}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#00F0FF]/50 bg-[#00F0FF]/15 hover:bg-[#00F0FF]/25 disabled:opacity-45 text-[#00F0FF] text-xs font-bold transition cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isPingingAll ? "animate-spin" : ""}`} />
+              {isPingingAll ? "Pinging..." : "Ping Now"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAutoPingEnabled((v) => {
+                  const next = !v;
+                  if (next) setAutoPingCountdown(60);
+                  return next;
+                });
+              }}
+              aria-pressed={autoPingEnabled}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                autoPingEnabled
+                  ? "bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]"
+                  : "bg-[#131927] border-[#243047] text-[#94A3B8]"
+              }`}
+            >
+              {autoPingEnabled ? "AUTO: ON" : "AUTO: OFF"}
+            </button>
+          </div>
+        </div>
+        <div className="h-1.5 rounded-full bg-[#1B2335] overflow-hidden">
+          <div
+            className="h-full rounded-full transition-all duration-500"
+            style={{
+              width: `${isPingingAll ? 100 : autoPingEnabled ? ((60 - autoPingCountdown) / 60) * 100 : 0}%`,
+              backgroundColor: isPingingAll ? "#00F0FF" : autoPingEnabled ? "#10B981" : "#64748B",
+            }}
+          />
+        </div>
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3">
@@ -1108,16 +1245,28 @@ export function InspectorView({
   onDeleteLog: (id: string) => void;
 }) {
   const [auditScope, setAuditScope] = useState<InspectorAuditScope>("ALL");
+  const [searchQuery, setSearchQuery] = useState("");
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredLogs = logs.filter((log) => {
-    if (auditScope === "FAILOVER") return log.fallbackTriggered || log.statusCode === 429;
-    if (auditScope === "ERRORS") return log.statusCode >= 400;
-    if (auditScope === "HIGH_LATENCY") return log.latencyMs > 300;
-    if (auditScope === "CIRCUIT_OPEN") return log.circuitBreaker === "OPEN";
-    return true;
+    const matchesScope =
+      auditScope === "FAILOVER"
+        ? log.fallbackTriggered || log.statusCode === 429
+        : auditScope === "ERRORS"
+          ? log.statusCode >= 400
+          : auditScope === "HIGH_LATENCY"
+            ? log.latencyMs > 300
+            : auditScope === "CIRCUIT_OPEN"
+              ? log.circuitBreaker === "OPEN"
+              : true;
+    const matchesQuery =
+      !normalizedQuery ||
+      String(log.statusCode).includes(normalizedQuery) ||
+      log.provider.toLowerCase().includes(normalizedQuery);
+    return matchesScope && matchesQuery;
   });
 
   const visibleIdSet = new Set(filteredLogs.map((l) => l.id));
@@ -1247,6 +1396,28 @@ export function InspectorView({
           </div>
         </div>
 
+        {/* Instant Quick-Filter Search (HTTP Status Code & Provider Name) */}
+        <div className="relative">
+          <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter by HTTP status (e.g. 200, 429) or provider name..."
+            className="w-full rounded-xl bg-[#131927] border border-[#243047] pl-10 pr-9 py-2 text-xs text-[#F1F5F9] placeholder-[#64748B] focus:outline-none focus:border-[#00F0FF]"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label="Clear quick filter search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#243047]/70">
           <div className="flex flex-wrap gap-1.5">
             {INSPECTOR_AUDIT_FILTERS.map((f) => {
@@ -1310,13 +1481,17 @@ export function InspectorView({
         <div className="rounded-2xl bg-[#131927] border border-[#243047] p-10 text-center space-y-2">
           <p className="text-sm font-bold text-[#F1F5F9]">
             No events match &ldquo;{activeFilterMeta.label}&rdquo;
+            {searchQuery.trim() ? ` and "${searchQuery.trim()}"` : ""}
           </p>
           <button
             type="button"
-            onClick={() => setAuditScope("ALL")}
+            onClick={() => {
+              setAuditScope("ALL");
+              setSearchQuery("");
+            }}
             className="text-xs font-semibold text-[#00F0FF] hover:underline cursor-pointer"
           >
-            Show all logs
+            {searchQuery.trim() ? "Reset filters" : "Show all logs"}
           </button>
         </div>
       ) : (

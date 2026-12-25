@@ -58,6 +58,7 @@ fun UsageDashboardScreen(
     val telemetryLogs by viewModel.telemetryLogs.collectAsState()
     val selectedTelemetry by viewModel.selectedTelemetry.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
+    val accentTheme by viewModel.accentTheme.collectAsState()
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -129,6 +130,14 @@ fun UsageDashboardScreen(
                     },
                     onOpenInspector = onOpenInspector,
                     onSignOut = onSignOut
+                )
+            }
+
+            // 1b. Accent Color Customization Picker
+            item {
+                AccentThemePickerCard(
+                    selectedTheme = accentTheme,
+                    onSelectTheme = { viewModel.setAccentTheme(it) }
                 )
             }
 
@@ -278,16 +287,17 @@ private fun UsageHeaderSection(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val accent = MaterialTheme.colorScheme.primary
                     Box(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(OmniCyan)
+                            .background(accent)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         "TELEMETRY & SAVINGS",
-                        color = OmniCyan,
+                        color = accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.sp
@@ -360,13 +370,14 @@ private fun UsageHeaderSection(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val accentPrimary = MaterialTheme.colorScheme.primary
             Button(
                 onClick = onExportCsv,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = OmniCyan.copy(alpha = 0.16f),
-                    contentColor = OmniCyan
+                    containerColor = accentPrimary.copy(alpha = 0.16f),
+                    contentColor = accentPrimary
                 ),
-                border = BorderStroke(1.dp, OmniCyan.copy(alpha = 0.55f)),
+                border = BorderStroke(1.dp, accentPrimary.copy(alpha = 0.55f)),
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 modifier = Modifier
@@ -397,7 +408,7 @@ private fun UsageHeaderSection(
                 Icon(
                     Icons.Default.ReceiptLong,
                     contentDescription = "Open Live Inspector",
-                    tint = OmniCyan,
+                    tint = accentPrimary,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -460,6 +471,7 @@ private fun UsageHeaderSection(
         val animatedTotalRequests = rememberAnimatedCountInt(snapshot.totalRequests, durationMillis = 850)
         val animatedFreeTierPct = rememberAnimatedCountFloat(snapshot.freeTierRoutedPercent, durationMillis = 850)
 
+        val heroAccent = MaterialTheme.colorScheme.primary
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -469,7 +481,7 @@ private fun UsageHeaderSection(
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(
                     1.dp,
-                    Brush.horizontalGradient(listOf(OmniCyan.copy(alpha = 0.65f), OmniPurple.copy(alpha = 0.45f)))
+                    Brush.horizontalGradient(listOf(heroAccent.copy(alpha = 0.72f), OmniPurple.copy(alpha = 0.4f)))
                 ),
                 modifier = Modifier.weight(1f)
             ) {
@@ -523,7 +535,7 @@ private fun UsageHeaderSection(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = String.format(Locale.US, "%.1f%% free-tier", animatedFreeTierPct),
-                        color = OmniCyan,
+                        color = heroAccent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace
@@ -552,7 +564,7 @@ private fun UsageHeaderSection(
                         label = "tf_bg"
                     )
                     val textColor by animateColorAsState(
-                        targetValue = if (selected) OmniCyan else OmniTextMuted,
+                        targetValue = if (selected) heroAccent else OmniTextMuted,
                         label = "tf_text"
                     )
                     Box(
@@ -564,7 +576,7 @@ private fun UsageHeaderSection(
                             .then(
                                 if (selected) Modifier.border(
                                     1.dp,
-                                    OmniCyan.copy(alpha = 0.45f),
+                                    heroAccent.copy(alpha = 0.45f),
                                     RoundedCornerShape(10.dp)
                                 ) else Modifier
                             )

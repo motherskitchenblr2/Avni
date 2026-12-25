@@ -31,6 +31,8 @@ import com.example.omniroute.ui.components.EditApiKeyDialog
 import com.example.omniroute.ui.components.EditRateLimitDialog
 import com.example.omniroute.ui.components.ProviderMiniSparklineChart
 import com.example.omniroute.ui.theme.*
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -44,6 +46,14 @@ fun ProvidersScreen(
     val editingProvider by viewModel.editingProvider.collectAsState()
     val editingRateLimitProvider by viewModel.editingRateLimitProvider.collectAsState()
     val latencyHistoryMap by viewModel.providerLatencyHistory.collectAsState()
+    val autoPingEnabled by viewModel.autoPingEnabled.collectAsState()
+    val autoPingCountdownSec by viewModel.autoPingCountdownSec.collectAsState()
+    val isPingingAll by viewModel.isPingingAll.collectAsState()
+    val lastAutoPingTimestampMs by viewModel.lastAutoPingTimestampMs.collectAsState()
+    val activeEndpointCount = remember(providers) {
+        val configured = providers.count { it.isConfigured }
+        if (configured > 0) configured else providers.size
+    }
 
     editingProvider?.let { provider ->
         EditApiKeyDialog(
@@ -93,6 +103,19 @@ fun ProvidersScreen(
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Automated 60-Second Ping Health Monitor Bar
+        AutoPingMonitorBar(
+            enabled = autoPingEnabled,
+            countdownSec = autoPingCountdownSec,
+            isPingingAll = isPingingAll,
+            activeCount = activeEndpointCount,
+            lastCheckedMs = lastAutoPingTimestampMs,
+            onToggleEnabled = { viewModel.toggleAutoPing() },
+            onPingAllNow = { viewModel.pingAllActiveProviders() }
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -502,4 +525,142 @@ private fun formatRateCompact(value: Int): String = when {
         if (value % 1_000 == 0) "${value / 1_000}K" else String.format(Locale.US, "%.1fK", k)
     }
     else -> value.toString()
+}
+
+@Composable
+private fun AutoPingMonitorBar(
+    enabled: Boolean,
+    countdownSec: Int,
+    isPingingAll: Boolean,
+    activeCount: Int,
+    lastCheckedMs: Long?,
+    onToggleEnabled: () -> Unit,
+    onPingAllNow: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val statusColor = when {
+        isPingingAll -> accent
+        enabled -> OmniGreen
+        else -> OmniTextMuted
+    }
+    val lastCheckedText = remember(lastCheckedMs) {
+        if (lastCheckedMs == null) {
+            "Pending"
+        } else {
+            SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(lastCheckedMs))
+        }
+    }
+
+    Surface(
+        color = OmniCardDeep,
+        shape = RoundedCornerShape(14.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            width = 1.dp,
+            color = statusColor.copy(alpha = if (enabled || isPingingAll) 0.4f else 0.25f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("providers_auto_ping_bar")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(statusColor)
+                    )
+                    Column {
+                        Text(
+                            text = if (isPingingAll) "Pinging Active Gateways..." else "Auto-Ping Monitor · 60s",
+                            color = OmniTextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (enabled) {
+                                "Next ping in ${countdownSec}s · $activeCount active · Last $lastCheckedText"
+                            } else {
+                                "Paused · $activeCount active · Last $lastCheckedText"
+                            },
+                            color = OmniTextMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { onToggleEnabled() },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = OmniBg,
+                        checkedTrackColor = accent,
+                        uncheckedThumbColor = OmniTextSecondary,
+                        uncheckedTrackColor = OmniSurfaceVariant
+                    ),
+                    modifier = Modifier.testTag("providers_auto_ping_toggle")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LinearProgressIndicator(
+                    progress = {
+                        if (isPingingAll) 1f else if (enabled) ((60 - countdownSec) / 60f).coerceIn(0f, 1f) else 0f
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = statusColor,
+                    trackColor = OmniSurfaceVariant
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                OutlinedButton(
+                    onClick = onPingAllNow,
+                    enabled = !isPingingAll,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accent),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        if (!isPingingAll) accent.copy(alpha = 0.55f) else OmniBorder
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("providers_ping_now_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.NetworkPing,
+                        contentDescription = "Ping all active providers now",
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isPingingAll) "Pinging..." else "Ping Now",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
 }

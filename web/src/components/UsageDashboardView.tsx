@@ -15,14 +15,19 @@ import {
   VariableRadiusRosePieSvg,
 } from "./UsageCharts";
 import { useCountUp } from "../hooks/useCountUp";
+import { AccentThemePicker, type AccentThemeId } from "./AccentThemePicker";
 
 export function UsageDashboardView({
   logs,
   providers,
+  accentTheme,
+  onSelectAccentTheme,
   onOpenInspector,
 }: {
   logs: TelemetryEntry[];
   providers: ProviderConfig[];
+  accentTheme: AccentThemeId;
+  onSelectAccentTheme: (id: AccentThemeId) => void;
   onOpenInspector: () => void;
 }) {
   const [timeframe, setTimeframe] = useState<UsageTimeframe>("DAYS_30");
@@ -94,8 +99,14 @@ export function UsageDashboardView({
       {/* Header + Hero KPIs + Timeframe Switcher */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs font-bold tracking-wider text-[#00F0FF]">
-            <span className="h-2 w-2 rounded-full bg-[#00F0FF]" />
+          <div
+            className="flex items-center gap-2 text-xs font-bold tracking-wider"
+            style={{ color: "var(--omni-accent)" }}
+          >
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{ backgroundColor: "var(--omni-accent)" }}
+            />
             TELEMETRY &amp; TOKEN SAVINGS
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#F1F5F9] mt-0.5">
@@ -167,9 +178,14 @@ export function UsageDashboardView({
         </div>
       </div>
 
+      <AccentThemePicker selected={accentTheme} onSelect={onSelectAccentTheme} />
+
       {/* Hero Totals */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="rounded-2xl bg-[#131927] border border-[#00F0FF]/40 p-5">
+        <div
+          className="rounded-2xl bg-[#131927] border p-5"
+          style={{ borderColor: "var(--omni-accent)" }}
+        >
           <div className="text-xs font-medium text-[#94A3B8]">Tokens Saved</div>
           <div className="text-3xl font-extrabold font-mono text-[#F1F5F9] mt-1">
             {formatCompact(Math.round(animatedTokensSaved))}
