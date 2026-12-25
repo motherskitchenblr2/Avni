@@ -43,6 +43,20 @@ private enum class InspectorAuditFilter(val label: String, val slug: String) {
     CIRCUIT_OPEN("Circuit Open", "circuit-open")
 }
 
+private enum class InspectorStatusTab(val label: String, val slug: String) {
+    ALL("All", "all"),
+    OK_200("200 OK", "200-ok"),
+    RATE_429("429 Rate Limited", "429-rate-limited"),
+    ERRORS("Errors", "errors")
+}
+
+private fun TelemetryLog.matchesStatusTab(tab: InspectorStatusTab): Boolean = when (tab) {
+    InspectorStatusTab.ALL -> true
+    InspectorStatusTab.OK_200 -> statusCode == 200 && !fallbackTriggered
+    InspectorStatusTab.RATE_429 -> statusCode == 429 || fallbackTriggered
+    InspectorStatusTab.ERRORS -> statusCode >= 400
+}
+
 @Composable
 fun TrafficScreen(
     viewModel: OmniRouteViewModel,
@@ -57,11 +71,12 @@ fun TrafficScreen(
     var exportStatusIsError by remember { mutableStateOf(false) }
 
     var activeFilter by remember { mutableStateOf(InspectorAuditFilter.ALL) }
+    var activeStatusTab by remember { mutableStateOf(InspectorStatusTab.ALL) }
     var searchQuery by remember { mutableStateOf("") }
     var batchSelectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val filteredLogs = remember(logs, activeFilter, searchQuery) {
+    val scopeAndSearchLogs = remember(logs, activeFilter, searchQuery) {
         val trimmedQuery = searchQuery.trim()
         logs.filter { log ->
             val matchesScope = when (activeFilter) {
@@ -76,6 +91,16 @@ fun TrafficScreen(
                 log.provider.contains(trimmedQuery, ignoreCase = true)
             matchesScope && matchesSearch
         }
+    }
+
+    val statusTabCounts = remember(scopeAndSearchLogs) {
+        InspectorStatusTab.entries.associateWith { tab ->
+            scopeAndSearchLogs.count { it.matchesStatusTab(tab) }
+        }
+    }
+
+    val filteredLogs = remember(scopeAndSearchLogs, activeStatusTab) {
+        scopeAndSearchLogs.filter { it.matchesStatusTab(activeStatusTab) }
     }
 
     // Keep selection valid if logs are deleted or filtered out
@@ -101,11 +126,13 @@ fun TrafficScreen(
         exportTargetLogs.count { it.fallbackTriggered || it.statusCode == 429 }
     }
 
-    val exportScopeLabel = remember(activeFilter, validSelectedIds, batchSelectMode) {
-        if (batchSelectMode && validSelectedIds.isNotEmpty()) {
-            "selected-${validSelectedIds.size}"
-        } else {
-            activeFilter.slug
+    val exportScopeLabel = remember(activeFilter, activeStatusTab, validSelectedIds, batchSelectMode) {
+        when {
+            batchSelectMode && validSelectedIds.isNotEmpty() -> "selected-${validSelectedIds.size}"
+            activeStatusTab != InspectorStatusTab.ALL && activeFilter != InspectorAuditFilter.ALL ->
+                "${activeFilter.slug}-${activeStatusTab.slug}"
+            activeStatusTab != InspectorStatusTab.ALL -> activeStatusTab.slug
+            else -> activeFilter.slug
         }
     }
 
@@ -540,7 +567,69 @@ fun TrafficScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Quick Status Filter Tabs directly above the telemetry log stream
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .testTag("inspector_status_tabs_row"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            InspectorStatusTab.entries.forEach { tab ->
+                val isSelected = activeStatusTab == tab
+                val count = statusTabCounts[tab] ?: 0
+                val tabColor = when (tab) {
+                    InspectorStatusTab.ALL -> MaterialTheme.colorScheme.primary
+                    InspectorStatusTab.OK_200 -> OmniGreen
+                    InspectorStatusTab.RATE_429 -> OmniYellow
+                    InspectorStatusTab.ERRORS -> OmniRed
+                }
+                Surface(
+                    color = if (isSelected) tabColor.copy(alpha = 0.2f) else OmniSurface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) tabColor.copy(alpha = 0.7f) else OmniBorder
+                    ),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { activeStatusTab = tab }
+                        .testTag("inspector_status_tab_${tab.slug}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = tab.label,
+                            color = if (isSelected) tabColor else OmniTextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                        Surface(
+                            color = if (isSelected) tabColor.copy(alpha = 0.25f) else OmniCardDeep,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "$count",
+                                color = if (isSelected) tabColor else OmniTextMuted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         if (logs.isEmpty()) {
             Box(
@@ -567,9 +656,12 @@ fun TrafficScreen(
                     Icon(Icons.Default.FilterListOff, contentDescription = null, tint = OmniTextMuted, modifier = Modifier.size(42.dp))
                     Spacer(modifier = Modifier.height(10.dp))
                     val emptyLabel = buildString {
-                        append("No logs match '${activeFilter.label}'")
+                        append("No logs match '${activeStatusTab.label}'")
+                        if (activeFilter != InspectorAuditFilter.ALL) {
+                            append(" · '${activeFilter.label}'")
+                        }
                         if (searchQuery.isNotBlank()) {
-                            append(" and '${searchQuery.trim()}'")
+                            append(" · '${searchQuery.trim()}'")
                         }
                     }
                     Text(emptyLabel, color = OmniTextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -577,6 +669,7 @@ fun TrafficScreen(
                     TextButton(
                         onClick = {
                             activeFilter = InspectorAuditFilter.ALL
+                            activeStatusTab = InspectorStatusTab.ALL
                             searchQuery = ""
                         },
                         modifier = Modifier
@@ -584,7 +677,7 @@ fun TrafficScreen(
                             .testTag("inspector_reset_filters_btn")
                     ) {
                         Text(
-                            text = if (searchQuery.isNotBlank()) "Reset Filters" else "Show All Logs",
+                            text = "Reset Filters",
                             color = MaterialTheme.colorScheme.primary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold

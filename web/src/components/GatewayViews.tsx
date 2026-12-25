@@ -21,6 +21,8 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
   Zap,
 } from "lucide-react";
@@ -33,6 +35,10 @@ import {
   getRawTelemetryBatchCsvFilename,
   getRawTelemetryBatchJsonFilename,
 } from "../lib/usageAnalytics";
+import {
+  buildSecurityAuditPdfBlob,
+  getSecurityAuditPdfFilename,
+} from "../lib/securityAuditPdf";
 import {
   COMBO_STRATEGIES,
   FREE_TIER_POOLS,
@@ -54,6 +60,10 @@ export function DashboardView({
   logs,
   accentTheme,
   onSelectAccentTheme,
+  circuitAlertSound,
+  onToggleCircuitAlertSound,
+  onTestCircuitAlertSound,
+  operatorEmail,
   onToggle429,
   onResetCircuits,
   onNavigateUsage,
@@ -65,11 +75,31 @@ export function DashboardView({
   logs: TelemetryEntry[];
   accentTheme: AccentThemeId;
   onSelectAccentTheme: (id: AccentThemeId) => void;
+  circuitAlertSound: boolean;
+  onToggleCircuitAlertSound: () => void;
+  onTestCircuitAlertSound: () => void;
+  operatorEmail?: string;
   onToggle429: () => void;
   onResetCircuits: () => void;
   onNavigateUsage: () => void;
   onNavigatePlayground: () => void;
 }) {
+  const [pdfExported, setPdfExported] = useState(false);
+
+  function handleExportSecurityPdf() {
+    const blob = buildSecurityAuditPdfBlob(providers, logs, operatorEmail);
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = getSecurityAuditPdfFilename();
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    setPdfExported(true);
+    window.setTimeout(() => setPdfExported(false), 3000);
+  }
+
   const totalSaved = logs.reduce((acc, l) => acc + l.savedTokens, 0);
   const openCircuits = providers.filter((p) => p.circuitState === "OPEN").length;
   const activeProviders = providers.filter((p) => p.configured);
@@ -189,28 +219,58 @@ export function DashboardView({
         />
       </div>
 
-      {/* Analytics Shortcut + 429 Failover Control */}
+      {/* Analytics Shortcut + Security Audit PDF + 429 Failover Control */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <button
-          type="button"
-          onClick={onNavigateUsage}
-          className="text-left rounded-2xl bg-[#131927] hover:bg-[#1B2335]/70 border border-[#EC4899]/40 p-5 flex items-center justify-between gap-4 transition cursor-pointer"
-        >
-          <div className="flex items-center gap-3.5">
-            <div className="h-11 w-11 rounded-xl bg-[#00F0FF]/15 flex items-center justify-center shrink-0">
-              <BarChart3 className="w-5 h-5 text-[#00F0FF]" />
-            </div>
-            <div>
-              <div className="text-sm font-bold text-[#F1F5F9]">
-                API Usage &amp; Traffic Analytics
+        <div className="flex flex-col gap-4">
+          <button
+            type="button"
+            onClick={onNavigateUsage}
+            className="text-left rounded-2xl bg-[#131927] hover:bg-[#1B2335]/70 border border-[#EC4899]/40 p-5 flex items-center justify-between gap-4 transition cursor-pointer"
+          >
+            <div className="flex items-center gap-3.5">
+              <div className="h-11 w-11 rounded-xl bg-[#00F0FF]/15 flex items-center justify-center shrink-0">
+                <BarChart3 className="w-5 h-5 text-[#00F0FF]" />
               </div>
-              <div className="text-xs text-[#94A3B8] mt-0.5">
-                Open Dashboard analytics, sparklines, rose pie &amp; CSV export
+              <div>
+                <div className="text-sm font-bold text-[#F1F5F9]">
+                  API Usage &amp; Traffic Analytics
+                </div>
+                <div className="text-xs text-[#94A3B8] mt-0.5">
+                  Open Dashboard analytics, sparklines, rose pie &amp; CSV export
+                </div>
               </div>
             </div>
+            <ArrowRight className="w-5 h-5 text-[#00F0FF] shrink-0" />
+          </button>
+
+          <div className="rounded-2xl bg-[#131927] border border-[#10B981]/45 p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0 flex-1">
+              <div className="h-11 w-11 rounded-xl bg-[#10B981]/15 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5 text-[#10B981]" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[#F1F5F9]">
+                  Security &amp; Vulnerability Audit PDF
+                </div>
+                <div className="text-xs text-[#94A3B8] mt-0.5">
+                  Exports circuit breakers, 429 anomalies, rate limits &amp; Firestore posture (masked keys only)
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleExportSecurityPdf}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer shrink-0 ${
+                pdfExported
+                  ? "bg-[#10B981] border-[#10B981] text-[#0B0F19]"
+                  : "bg-[#10B981]/15 hover:bg-[#10B981]/25 border-[#10B981]/50 text-[#10B981]"
+              }`}
+            >
+              {pdfExported ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+              {pdfExported ? "PDF Downloaded" : "Export PDF"}
+            </button>
           </div>
-          <ArrowRight className="w-5 h-5 text-[#00F0FF] shrink-0" />
-        </button>
+        </div>
 
         <div
           className={`rounded-2xl bg-[#131927] border p-5 ${
@@ -244,6 +304,56 @@ export function DashboardView({
             >
               {workspace.simulate429 ? "429 ON" : "429 OFF"}
             </button>
+          </div>
+
+          <div className="mt-3 pt-3 border-t border-[#243047] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {circuitAlertSound ? (
+                <Volume2 className="w-4 h-4 shrink-0" style={{ color: "var(--omni-accent)" }} />
+              ) : (
+                <VolumeX className="w-4 h-4 shrink-0 text-[#64748B]" />
+              )}
+              <div>
+                <div className="text-xs font-bold text-[#F1F5F9]">429 Trip Audio Alert</div>
+                <div className="text-[11px] text-[#94A3B8]">
+                  {circuitAlertSound
+                    ? "Chimes when a breaker trips to OPEN"
+                    : "Muted · optional local alert chime"}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onTestCircuitAlertSound}
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold border border-[#243047] bg-[#0E1320] hover:bg-[#1B2335] transition cursor-pointer"
+                style={{ color: "var(--omni-accent)" }}
+              >
+                Test
+              </button>
+              <button
+                type="button"
+                onClick={onToggleCircuitAlertSound}
+                aria-pressed={circuitAlertSound}
+                className="px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer"
+                style={
+                  circuitAlertSound
+                    ? {
+                        backgroundColor: "var(--omni-accent-soft)",
+                        borderColor: "var(--omni-accent)",
+                        color: "var(--omni-accent)",
+                      }
+                    : {
+                        backgroundColor: "#1B2335",
+                        borderColor: "#243047",
+                        color: "#CBD5E1",
+                      }
+                }
+              >
+                {circuitAlertSound ? "Sound ON" : "Sound OFF"}
+              </button>
+            </div>
           </div>
 
           {(openCircuits > 0 || workspace.simulate429) && (
@@ -1228,6 +1338,7 @@ export function PlaygroundView({
 }
 
 type InspectorAuditScope = "ALL" | "FAILOVER" | "ERRORS" | "HIGH_LATENCY" | "CIRCUIT_OPEN";
+type InspectorStatusTab = "ALL" | "OK_200" | "RATE_429" | "ERRORS";
 
 const INSPECTOR_AUDIT_FILTERS: { id: InspectorAuditScope; label: string; slug: string }[] = [
   { id: "ALL", label: "All Logs", slug: "all" },
@@ -1237,6 +1348,50 @@ const INSPECTOR_AUDIT_FILTERS: { id: InspectorAuditScope; label: string; slug: s
   { id: "CIRCUIT_OPEN", label: "Circuit Open", slug: "circuit-open" },
 ];
 
+const INSPECTOR_STATUS_TABS: {
+  id: InspectorStatusTab;
+  label: string;
+  slug: string;
+  activeClass: string;
+  badgeClass: string;
+}[] = [
+  {
+    id: "ALL",
+    label: "All",
+    slug: "all",
+    activeClass: "bg-[#00F0FF]/20 border-[#00F0FF]/70 text-[#00F0FF]",
+    badgeClass: "bg-[#00F0FF]/25 text-[#00F0FF]",
+  },
+  {
+    id: "OK_200",
+    label: "200 OK",
+    slug: "200-ok",
+    activeClass: "bg-[#10B981]/20 border-[#10B981]/70 text-[#10B981]",
+    badgeClass: "bg-[#10B981]/25 text-[#10B981]",
+  },
+  {
+    id: "RATE_429",
+    label: "429 Rate Limited",
+    slug: "429-rate-limited",
+    activeClass: "bg-[#F59E0B]/20 border-[#F59E0B]/70 text-[#F59E0B]",
+    badgeClass: "bg-[#F59E0B]/25 text-[#F59E0B]",
+  },
+  {
+    id: "ERRORS",
+    label: "Errors",
+    slug: "errors",
+    activeClass: "bg-[#EF4444]/20 border-[#EF4444]/70 text-[#EF4444]",
+    badgeClass: "bg-[#EF4444]/25 text-[#EF4444]",
+  },
+];
+
+function matchesInspectorStatusTab(log: TelemetryEntry, tab: InspectorStatusTab): boolean {
+  if (tab === "OK_200") return log.statusCode === 200 && !log.fallbackTriggered;
+  if (tab === "RATE_429") return log.statusCode === 429 || log.fallbackTriggered;
+  if (tab === "ERRORS") return log.statusCode >= 400;
+  return true;
+}
+
 export function InspectorView({
   logs,
   onDeleteLog,
@@ -1245,13 +1400,14 @@ export function InspectorView({
   onDeleteLog: (id: string) => void;
 }) {
   const [auditScope, setAuditScope] = useState<InspectorAuditScope>("ALL");
+  const [statusTab, setStatusTab] = useState<InspectorStatusTab>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredLogs = logs.filter((log) => {
+  const scopeAndSearchLogs = logs.filter((log) => {
     const matchesScope =
       auditScope === "FAILOVER"
         ? log.fallbackTriggered || log.statusCode === 429
@@ -1269,6 +1425,17 @@ export function InspectorView({
     return matchesScope && matchesQuery;
   });
 
+  const statusCounts: Record<InspectorStatusTab, number> = {
+    ALL: scopeAndSearchLogs.length,
+    OK_200: scopeAndSearchLogs.filter((l) => matchesInspectorStatusTab(l, "OK_200")).length,
+    RATE_429: scopeAndSearchLogs.filter((l) => matchesInspectorStatusTab(l, "RATE_429")).length,
+    ERRORS: scopeAndSearchLogs.filter((l) => matchesInspectorStatusTab(l, "ERRORS")).length,
+  };
+
+  const filteredLogs = scopeAndSearchLogs.filter((log) =>
+    matchesInspectorStatusTab(log, statusTab)
+  );
+
   const visibleIdSet = new Set(filteredLogs.map((l) => l.id));
   const validSelectedIds = selectedIds.filter((id) => visibleIdSet.has(id));
   const targetLogs =
@@ -1278,10 +1445,16 @@ export function InspectorView({
 
   const activeFilterMeta =
     INSPECTOR_AUDIT_FILTERS.find((f) => f.id === auditScope) ?? INSPECTOR_AUDIT_FILTERS[0];
+  const activeStatusMeta =
+    INSPECTOR_STATUS_TABS.find((t) => t.id === statusTab) ?? INSPECTOR_STATUS_TABS[0];
   const scopeSlug =
     batchMode && validSelectedIds.length > 0
       ? `selected-${validSelectedIds.length}`
-      : activeFilterMeta.slug;
+      : statusTab !== "ALL" && auditScope !== "ALL"
+        ? `${activeFilterMeta.slug}-${activeStatusMeta.slug}`
+        : statusTab !== "ALL"
+          ? activeStatusMeta.slug
+          : activeFilterMeta.slug;
 
   const failoverCount = targetLogs.filter((l) => l.fallbackTriggered || l.statusCode === 429).length;
   const anomalyCount = targetLogs.filter(
@@ -1470,6 +1643,40 @@ export function InspectorView({
         )}
       </div>
 
+      {/* Quick Status Filter Tabs directly above the telemetry log stream */}
+      <div
+        role="tablist"
+        aria-label="Filter telemetry logs by HTTP status"
+        className="flex flex-wrap items-center gap-2"
+      >
+        {INSPECTOR_STATUS_TABS.map((tab) => {
+          const isSelected = statusTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              onClick={() => setStatusTab(tab.id)}
+              className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                isSelected
+                  ? tab.activeClass
+                  : "bg-[#131927] border-[#243047] text-[#94A3B8] hover:text-[#F1F5F9]"
+              }`}
+            >
+              <span>{tab.label}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold ${
+                  isSelected ? tab.badgeClass : "bg-[#0E1320] text-[#64748B]"
+                }`}
+              >
+                {statusCounts[tab.id]}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {logs.length === 0 ? (
         <div className="rounded-2xl bg-[#131927] border border-[#243047] p-12 text-center">
           <p className="text-sm font-bold text-[#F1F5F9]">No Traffic Recorded Yet</p>
@@ -1480,18 +1687,20 @@ export function InspectorView({
       ) : filteredLogs.length === 0 ? (
         <div className="rounded-2xl bg-[#131927] border border-[#243047] p-10 text-center space-y-2">
           <p className="text-sm font-bold text-[#F1F5F9]">
-            No events match &ldquo;{activeFilterMeta.label}&rdquo;
-            {searchQuery.trim() ? ` and "${searchQuery.trim()}"` : ""}
+            No events match &ldquo;{activeStatusMeta.label}&rdquo;
+            {auditScope !== "ALL" ? ` · "${activeFilterMeta.label}"` : ""}
+            {searchQuery.trim() ? ` · "${searchQuery.trim()}"` : ""}
           </p>
           <button
             type="button"
             onClick={() => {
               setAuditScope("ALL");
+              setStatusTab("ALL");
               setSearchQuery("");
             }}
             className="text-xs font-semibold text-[#00F0FF] hover:underline cursor-pointer"
           >
-            {searchQuery.trim() ? "Reset filters" : "Show all logs"}
+            Reset filters
           </button>
         </div>
       ) : (

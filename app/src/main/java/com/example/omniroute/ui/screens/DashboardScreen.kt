@@ -1,5 +1,7 @@
 package com.example.omniroute.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -19,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +38,9 @@ import com.example.omniroute.ui.components.rememberAnimatedCountFloat
 import com.example.omniroute.ui.components.rememberAnimatedCountInt
 import com.example.omniroute.ui.components.rememberAnimatedCountLong
 import com.example.omniroute.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -55,6 +61,38 @@ fun DashboardScreen(
     val telemetryLogs by viewModel.telemetryLogs.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
     val accentTheme by viewModel.accentTheme.collectAsState()
+    val circuitAlertSound by viewModel.circuitAlertSoundEnabled.collectAsState()
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pdfStatusMessage by remember { mutableStateOf<String?>(null) }
+    var pdfStatusIsError by remember { mutableStateOf(false) }
+    var isExportingPdf by remember { mutableStateOf(false) }
+
+    val securityPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isExportingPdf = true
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            viewModel.writeSecurityAuditPdf(out, userEmail)
+                        } ?: error("Unable to open output stream for PDF file")
+                    }
+                }
+                isExportingPdf = false
+                result.onSuccess {
+                    pdfStatusIsError = false
+                    pdfStatusMessage = "Security & Vulnerability Audit PDF exported (${providers.size} providers, ${telemetryLogs.size} logs audited)."
+                }.onFailure { err ->
+                    pdfStatusIsError = true
+                    pdfStatusMessage = "PDF export failed: ${err.localizedMessage ?: "unknown error"}"
+                }
+            }
+        }
+    }
 
     val totalSavedTokens = telemetryLogs.sumOf { it.savedTokens }
     val openCircuits = providers.count { it.circuitState == CircuitState.OPEN }
@@ -352,6 +390,24 @@ fun DashboardScreen(
             }
         }
 
+        // Security & Vulnerability Audit PDF Export Card
+        item {
+            SecurityAuditPdfCard(
+                openCircuits = openCircuits,
+                anomalyCount = telemetryLogs.count {
+                    it.statusCode == 429 || it.statusCode >= 400 || it.fallbackTriggered || it.circuitBreaker == CircuitState.OPEN
+                },
+                providerCount = providers.size,
+                isExporting = isExportingPdf,
+                statusMessage = pdfStatusMessage,
+                statusIsError = pdfStatusIsError,
+                onDismissStatus = { pdfStatusMessage = null },
+                onExportPdf = {
+                    securityPdfLauncher.launch(viewModel.suggestedSecurityAuditPdfFilename())
+                }
+            )
+        }
+
         // Resilience & Failover Simulation Control
         item {
             OmniCard(
@@ -400,6 +456,77 @@ fun DashboardScreen(
                         ),
                         modifier = Modifier.testTag("toggle_simulate_429")
                     )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = OmniBorder)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        val accentColor = MaterialTheme.colorScheme.primary
+                        Icon(
+                            imageVector = if (circuitAlertSound) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                            contentDescription = "Circuit Trip Audio Alert",
+                            tint = if (circuitAlertSound) accentColor else OmniTextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "429 Trip Audio Alert",
+                                color = OmniTextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (circuitAlertSound)
+                                    "Chimes when a breaker trips to OPEN"
+                                else
+                                    "Muted · optional local alert chime",
+                                color = OmniTextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TextButton(
+                            onClick = { viewModel.previewCircuitAlertSound() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("btn_test_circuit_alert_sound")
+                        ) {
+                            Text(
+                                text = "Test",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Switch(
+                            checked = circuitAlertSound,
+                            onCheckedChange = { viewModel.toggleCircuitAlertSound() },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = OmniBg,
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                uncheckedThumbColor = OmniTextMuted,
+                                uncheckedTrackColor = OmniSurfaceVariant
+                            ),
+                            modifier = Modifier.testTag("toggle_circuit_alert_sound")
+                        )
+                    }
                 }
 
                 if (openCircuits > 0 || simulate429) {
@@ -661,3 +788,126 @@ private fun LatencyThresholdAlertBanner(
         }
     }
 }
+
+@Composable
+private fun SecurityAuditPdfCard(
+    openCircuits: Int,
+    anomalyCount: Int,
+    providerCount: Int,
+    isExporting: Boolean,
+    statusMessage: String?,
+    statusIsError: Boolean,
+    onDismissStatus: () -> Unit,
+    onExportPdf: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    OmniCard(borderColor = accent.copy(alpha = 0.45f)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PictureAsPdf,
+                        contentDescription = "Security Audit PDF Report",
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "Security & Vulnerability Audit PDF",
+                        color = OmniTextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "$providerCount nodes · $openCircuits open · $anomalyCount anomalies · Firestore rules",
+                        color = OmniTextMuted,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+
+            Button(
+                onClick = onExportPdf,
+                enabled = !isExporting,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent.copy(alpha = 0.18f),
+                    contentColor = accent
+                ),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("usage_export_security_pdf_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FileDownload,
+                    contentDescription = "Export Security Audit PDF",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isExporting) "Building..." else "Export PDF",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        if (statusMessage != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            val bannerColor = if (statusIsError) OmniRed else OmniGreen
+            Surface(
+                color = bannerColor.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("usage_security_pdf_status_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = statusMessage,
+                        color = OmniTextPrimary,
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onDismissStatus,
+                        modifier = Modifier.testTag("usage_dismiss_pdf_banner_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Dismiss PDF export notice",
+                            tint = OmniTextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

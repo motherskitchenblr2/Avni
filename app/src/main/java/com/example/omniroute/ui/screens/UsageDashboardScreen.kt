@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,10 +22,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -32,11 +39,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.omniroute.data.model.*
 import com.example.omniroute.ui.OmniRouteViewModel
+import com.example.omniroute.ui.SystemHealthSummary
+import com.example.omniroute.ui.alerts.WebhookConfigState
+import com.example.omniroute.ui.alerts.WebhookPlatform
 import com.example.omniroute.ui.components.*
 import com.example.omniroute.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 private val ProviderAccentColors = listOf(
@@ -55,10 +67,17 @@ fun UsageDashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val snapshot by viewModel.apiUsageSnapshot.collectAsState()
-    val telemetryLogs by viewModel.telemetryLogs.collectAsState()
+    val telemetryLogs by viewModel.dashboardTelemetryLogs.collectAsState()
     val selectedTelemetry by viewModel.selectedTelemetry.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
     val accentTheme by viewModel.accentTheme.collectAsState()
+    val liveStreamEnabled by viewModel.livePacketStreamEnabled.collectAsState()
+    val refreshIntervalSec by viewModel.telemetryRefreshIntervalSec.collectAsState()
+    val pendingEventsCount by viewModel.pendingStreamEventsCount.collectAsState()
+    val lastRefreshMs by viewModel.lastDashboardRefreshMs.collectAsState()
+    val systemHealth by viewModel.systemHealth.collectAsState()
+    val webhookState by viewModel.webhookState.collectAsState()
+    val isTestingWebhook by viewModel.isTestingWebhook.collectAsState()
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -120,10 +139,17 @@ fun UsageDashboardScreen(
                 UsageHeaderSection(
                     snapshot = snapshot,
                     syncState = syncState,
+                    systemHealth = systemHealth,
+                    liveStreamEnabled = liveStreamEnabled,
+                    refreshIntervalSec = refreshIntervalSec,
+                    pendingEventsCount = pendingEventsCount,
+                    lastRefreshMs = lastRefreshMs,
                     userEmail = userEmail,
                     exportStatusMessage = exportStatusMessage,
                     exportStatusIsError = exportStatusIsError,
                     onDismissExportStatus = { exportStatusMessage = null },
+                    onToggleLiveStream = { viewModel.toggleLivePacketStream() },
+                    onCycleRefreshInterval = { viewModel.cycleTelemetryRefreshInterval() },
                     onSelectTimeframe = { viewModel.setUsageTimeframe(it) },
                     onExportCsv = {
                         csvExportLauncher.launch(viewModel.suggestedUsageCsvFilename())
@@ -138,6 +164,20 @@ fun UsageDashboardScreen(
                 AccentThemePickerCard(
                     selectedTheme = accentTheme,
                     onSelectTheme = { viewModel.setAccentTheme(it) }
+                )
+            }
+
+            // 1c. Discord & Slack Circuit-Breaker Webhook Alert Configuration
+            item {
+                WebhookAlertConfigCard(
+                    state = webhookState,
+                    isTesting = isTestingWebhook,
+                    onSave = { url, platform, enabled ->
+                        viewModel.saveWebhookConfig(url, platform, enabled)
+                    },
+                    onToggleEnabled = { viewModel.toggleWebhookAlertsEnabled() },
+                    onTest = { url, platform -> viewModel.sendTestWebhookAlert(url, platform) },
+                    onClear = { viewModel.clearWebhookConfig() }
                 )
             }
 
@@ -269,10 +309,17 @@ fun UsageDashboardScreen(
 private fun UsageHeaderSection(
     snapshot: ApiUsageSnapshot,
     syncState: CloudSyncState,
+    systemHealth: SystemHealthSummary,
+    liveStreamEnabled: Boolean,
+    refreshIntervalSec: Int,
+    pendingEventsCount: Int,
+    lastRefreshMs: Long,
     userEmail: String?,
     exportStatusMessage: String?,
     exportStatusIsError: Boolean,
     onDismissExportStatus: () -> Unit,
+    onToggleLiveStream: () -> Unit,
+    onCycleRefreshInterval: () -> Unit,
     onSelectTimeframe: (UsageTimeframe) -> Unit,
     onExportCsv: () -> Unit,
     onOpenInspector: () -> Unit,
@@ -363,6 +410,17 @@ private fun UsageHeaderSection(
                 }
             }
         }
+
+        // System Health Score % Indicator + Auto-Refresh Stream Controls
+        SystemHealthAndStreamBar(
+            health = systemHealth,
+            liveStreamEnabled = liveStreamEnabled,
+            refreshIntervalSec = refreshIntervalSec,
+            pendingEventsCount = pendingEventsCount,
+            lastRefreshMs = lastRefreshMs,
+            onToggleLiveStream = onToggleLiveStream,
+            onCycleRefreshInterval = onCycleRefreshInterval
+        )
 
         // Quick Action Buttons: Export CSV + Live Logs
         Row(
@@ -1716,3 +1774,549 @@ private fun CostEstimationCard(modifier: Modifier = Modifier) {
         }
     }
 }
+
+@Composable
+private fun SystemHealthAndStreamBar(
+    health: SystemHealthSummary,
+    liveStreamEnabled: Boolean,
+    refreshIntervalSec: Int,
+    pendingEventsCount: Int,
+    lastRefreshMs: Long,
+    onToggleLiveStream: () -> Unit,
+    onCycleRefreshInterval: () -> Unit
+) {
+    val healthColor by animateColorAsState(
+        targetValue = when {
+            health.scorePercent >= 90 -> OmniGreen
+            health.scorePercent >= 70 -> OmniYellow
+            else -> OmniRed
+        },
+        label = "health_score_color"
+    )
+    val animatedScore = rememberAnimatedCountInt(health.scorePercent, durationMillis = 650)
+    val formattedRefreshTime = remember(lastRefreshMs) {
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(lastRefreshMs))
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Overall System Health Score % Indicator
+        Surface(
+            color = OmniSurface,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, healthColor.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                    contentDescription = "System health score ${health.scorePercent} percent, ${health.statusLabel}, ${health.closedCount} of ${health.activeCount} breakers closed"
+                }
+                .testTag("dashboard_health_score_indicator")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier.size(48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val strokeWidth = 5.dp.toPx()
+                            val inset = strokeWidth / 2f
+                            val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+                            drawArc(
+                                color = Color(0xFF1B2335),
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = Offset(inset, inset),
+                                size = arcSize,
+                                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                            )
+                            drawArc(
+                                color = healthColor,
+                                startAngle = -90f,
+                                sweepAngle = (animatedScore.coerceIn(0, 100) / 100f) * 360f,
+                                useCenter = false,
+                                topLeft = Offset(inset, inset),
+                                size = arcSize,
+                                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                            )
+                        }
+                        Text(
+                            text = "${animatedScore.coerceIn(0, 100)}%",
+                            color = healthColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "System Health",
+                                color = OmniTextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                color = healthColor.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = health.statusLabel.uppercase(Locale.US),
+                                    color = healthColor,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${health.closedCount}/${health.activeCount.coerceAtLeast(1)} closed · ${health.providerUptimePercent}% uptime · ${health.recentTripCount} recent trip${if (health.recentTripCount == 1) "" else "s"}",
+                            color = OmniTextMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // Auto-Refresh Interval Toggle (Pause / Resume live telemetry stream)
+        Surface(
+            color = OmniCardDeep,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(
+                1.dp,
+                if (liveStreamEnabled) OmniGreen.copy(alpha = 0.42f) else OmniYellow.copy(alpha = 0.45f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(if (liveStreamEnabled) OmniGreen else OmniYellow)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (liveStreamEnabled) "Live Telemetry" else "Stream Paused",
+                                color = OmniTextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (pendingEventsCount > 0) {
+                                Surface(
+                                    color = OmniYellow.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(5.dp)
+                                ) {
+                                    Text(
+                                        text = "+$pendingEventsCount queued",
+                                        color = OmniYellow,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (liveStreamEnabled) {
+                                "Every ${refreshIntervalSec}s · $formattedRefreshTime"
+                            } else {
+                                "Frozen · $formattedRefreshTime"
+                            },
+                            color = OmniTextMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onCycleRefreshInterval,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, OmniBorder),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("dashboard_refresh_interval_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Cycle auto-refresh interval",
+                            tint = if (liveStreamEnabled) OmniGreen else OmniTextMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "${refreshIntervalSec}s",
+                            color = OmniTextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+
+                    Button(
+                        onClick = onToggleLiveStream,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (liveStreamEnabled) OmniGreen.copy(alpha = 0.16f) else OmniYellow.copy(alpha = 0.18f),
+                            contentColor = if (liveStreamEnabled) OmniGreen else OmniYellow
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (liveStreamEnabled) OmniGreen.copy(alpha = 0.55f) else OmniYellow.copy(alpha = 0.6f)
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("dashboard_auto_refresh_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (liveStreamEnabled) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (liveStreamEnabled) "Pause live telemetry stream" else "Resume live telemetry stream",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (liveStreamEnabled) "Pause" else "Resume",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebhookAlertConfigCard(
+    state: WebhookConfigState,
+    isTesting: Boolean,
+    onSave: (String?, WebhookPlatform, Boolean) -> Unit,
+    onToggleEnabled: () -> Unit,
+    onTest: (String?, WebhookPlatform) -> Unit,
+    onClear: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var selectedPlatform by remember(state.platform) { mutableStateOf(state.platform) }
+    var urlInput by remember { mutableStateOf("") }
+    val accent = MaterialTheme.colorScheme.primary
+
+    Surface(
+        color = OmniSurface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(
+            1.dp,
+            if (state.enabled) OmniGreen.copy(alpha = 0.45f) else OmniBorder
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dashboard_webhook_alert_card")
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (state.enabled) OmniGreen.copy(alpha = 0.16f) else accent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsActive,
+                            contentDescription = "Webhook Trip Alerts",
+                            tint = if (state.enabled) OmniGreen else accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Webhook Trip Alerts",
+                                color = OmniTextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                color = if (state.enabled) OmniGreen.copy(alpha = 0.18f) else OmniSurfaceVariant,
+                                shape = RoundedCornerShape(5.dp)
+                            ) {
+                                Text(
+                                    text = if (state.enabled) "${state.platform.label.uppercase(Locale.US)} ON" else "OFF",
+                                    color = if (state.enabled) OmniGreen else OmniTextMuted,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (state.hasConfiguredUrl) {
+                                "${state.maskedUrlHint} · encrypted locally"
+                            } else {
+                                "Alert Discord or Slack when breakers trip to OPEN"
+                            },
+                            color = OmniTextMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse webhook settings" else "Expand webhook settings",
+                    tint = OmniTextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            if (expanded) {
+                HorizontalDivider(color = OmniBorder)
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WebhookPlatform.entries.forEach { platform ->
+                                val active = selectedPlatform == platform
+                                FilterChip(
+                                    selected = active,
+                                    onClick = { selectedPlatform = platform },
+                                    label = {
+                                        Text(
+                                            platform.label,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = accent.copy(alpha = 0.2f),
+                                        selectedLabelColor = accent,
+                                        containerColor = OmniCardDeep,
+                                        labelColor = OmniTextSecondary
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = active,
+                                        borderColor = OmniBorder,
+                                        selectedBorderColor = accent.copy(alpha = 0.65f)
+                                    ),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("webhook_platform_${platform.name.lowercase(Locale.US)}")
+                                )
+                            }
+                        }
+
+                        Switch(
+                            checked = state.enabled,
+                            onCheckedChange = { onToggleEnabled() },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = OmniBg,
+                                checkedTrackColor = OmniGreen,
+                                uncheckedThumbColor = OmniTextMuted,
+                                uncheckedTrackColor = OmniSurfaceVariant
+                            ),
+                            modifier = Modifier.testTag("webhook_enabled_toggle")
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        label = {
+                            Text("${selectedPlatform.label} HTTPS Webhook URL", fontSize = 11.sp)
+                        },
+                        placeholder = {
+                            Text(
+                                text = if (state.hasConfiguredUrl) "Saved — paste new URL to replace" else selectedPlatform.placeholder,
+                                fontSize = 11.sp,
+                                color = OmniTextMuted
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = OmniTextPrimary,
+                            unfocusedTextColor = OmniTextPrimary,
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = OmniBorder,
+                            focusedContainerColor = OmniCardDeep,
+                            unfocusedContainerColor = OmniCardDeep
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("webhook_url_input")
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = OmniGreen,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Encrypted at rest via Android Keystore AES-256-GCM · never synced to Firestore",
+                            color = OmniTextMuted,
+                            fontSize = 10.sp
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onSave(urlInput.takeIf { it.isNotBlank() }, selectedPlatform, true)
+                                urlInput = ""
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accent,
+                                contentColor = OmniBg
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("webhook_save_btn")
+                        ) {
+                            Text("Save", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                onTest(urlInput.takeIf { it.isNotBlank() }, selectedPlatform)
+                            },
+                            enabled = !isTesting && (urlInput.isNotBlank() || state.hasConfiguredUrl),
+                            border = BorderStroke(1.dp, OmniBorder),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("webhook_test_btn")
+                        ) {
+                            Text(
+                                text = if (isTesting) "Sending..." else "Test Alert",
+                                color = OmniTextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        if (state.hasConfiguredUrl) {
+                            IconButton(
+                                onClick = {
+                                    urlInput = ""
+                                    onClear()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("webhook_clear_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "Remove saved webhook URL",
+                                    tint = OmniRed,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.lastStatusMessage != null) {
+                        val color = if (state.lastStatusIsError) OmniRed else OmniGreen
+                        Surface(
+                            color = color.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, color.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("webhook_status_banner")
+                        ) {
+                            Text(
+                                text = state.lastStatusMessage,
+                                color = OmniTextPrimary,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+

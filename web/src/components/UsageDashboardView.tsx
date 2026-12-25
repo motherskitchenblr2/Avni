@@ -1,11 +1,24 @@
-import { useMemo, useState } from "react";
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Check, Download, ReceiptText } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  ArrowDownRight,
+  ArrowRight,
+  ArrowUpRight,
+  Check,
+  Download,
+  Pause,
+  Play,
+  ReceiptText,
+  RefreshCw,
+} from "lucide-react";
 import type { ProviderConfig, TelemetryEntry, UsageTimeframe } from "../types/omniroute";
 import {
   buildUsageCsv,
+  buildUsageJson,
   buildUsageSnapshot,
   formatCompact,
   getUsageCsvFilename,
+  getUsageJsonFilename,
 } from "../lib/usageAnalytics";
 import {
   AreaSparklineSvg,
@@ -16,6 +29,7 @@ import {
 } from "./UsageCharts";
 import { useCountUp } from "../hooks/useCountUp";
 import { AccentThemePicker, type AccentThemeId } from "./AccentThemePicker";
+import { WebhookAlertPanel } from "./WebhookAlertPanel";
 
 export function UsageDashboardView({
   logs,
@@ -39,9 +53,67 @@ export function UsageDashboardView({
   const [csvExported, setCsvExported] = useState(false);
   const [jsonExported, setJsonExported] = useState(false);
 
+  // Auto-refresh pause/resume + interval control for live telemetry stream
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
+  const [refreshIntervalSec, setRefreshIntervalSec] = useState<3 | 10 | 30>(3);
+  const [frozenLogs, setFrozenLogs] = useState<TelemetryEntry[] | null>(null);
+  const [frozenProviders, setFrozenProviders] = useState<ProviderConfig[] | null>(null);
+  const [lastRefreshLabel, setLastRefreshLabel] = useState(() =>
+    new Date().toLocaleTimeString([], { hour12: false })
+  );
+  const liveLogsRef = useRef(logs);
+  const liveProvidersRef = useRef(providers);
+  liveLogsRef.current = logs;
+  liveProvidersRef.current = providers;
+
+  useEffect(() => {
+    if (!autoRefreshEnabled) return;
+    setLastRefreshLabel(new Date().toLocaleTimeString([], { hour12: false }));
+  }, [logs, providers, autoRefreshEnabled]);
+
+  useEffect(() => {
+    if (!autoRefreshEnabled) return;
+    const timer = window.setInterval(() => {
+      setLastRefreshLabel(new Date().toLocaleTimeString([], { hour12: false }));
+    }, refreshIntervalSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [autoRefreshEnabled, refreshIntervalSec]);
+
+  const displayedLogs = autoRefreshEnabled ? logs : frozenLogs ?? logs;
+  const displayedProviders = autoRefreshEnabled ? providers : frozenProviders ?? providers;
+  const queuedEventCount = useMemo(() => {
+    if (autoRefreshEnabled || !frozenLogs) return 0;
+    const frozenIds = new Set(frozenLogs.map((l) => l.id));
+    return logs.filter((l) => !frozenIds.has(l.id)).length;
+  }, [autoRefreshEnabled, frozenLogs, logs]);
+
+  function handleToggleAutoRefresh() {
+    setAutoRefreshEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        setFrozenLogs(null);
+        setFrozenProviders(null);
+        setLastRefreshLabel(new Date().toLocaleTimeString([], { hour12: false }));
+      } else {
+        setFrozenLogs(liveLogsRef.current);
+        setFrozenProviders(liveProvidersRef.current);
+      }
+      return next;
+    });
+  }
+
+  function handleCycleInterval() {
+    setRefreshIntervalSec((prev) => (prev === 3 ? 10 : prev === 10 ? 30 : 3));
+  }
+
+  const systemHealth = useMemo(
+    () => calculateSystemHealth(displayedProviders, displayedLogs),
+    [displayedProviders, displayedLogs]
+  );
+
   const snapshot = useMemo(
-    () => buildUsageSnapshot(logs, providers, timeframe),
-    [logs, providers, timeframe]
+    () => buildUsageSnapshot(displayedLogs, displayedProviders, timeframe),
+    [displayedLogs, displayedProviders, timeframe]
   );
 
   const animatedTokensSaved = useCountUp(snapshot.totalTokensSaved, 900);
@@ -178,7 +250,80 @@ export function UsageDashboardView({
         </div>
       </div>
 
+      {/* System Health Score % Indicator + Auto-Refresh Stream Controls */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+        <SystemHealthHeaderCard health={systemHealth} />
+
+        <div
+          className="lg:col-span-5 rounded-2xl bg-[#131927] border p-4 flex flex-wrap items-center justify-between gap-3"
+          style={{
+            borderColor: autoRefreshEnabled ? "rgba(16, 185, 129, 0.42)" : "rgba(245, 158, 11, 0.42)",
+          }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                autoRefreshEnabled ? "bg-[#10B981] animate-pulse" : "bg-[#F59E0B]"
+              }`}
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-[#F1F5F9]">
+                  {autoRefreshEnabled ? "Live Telemetry Stream" : "Stream Paused"}
+                </span>
+                {queuedEventCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/20 text-[#F59E0B] text-[10px] font-mono font-bold">
+                    +{queuedEventCount} queued
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] font-mono text-[#64748B] truncate">
+                {autoRefreshEnabled
+                  ? `Auto-refresh every ${refreshIntervalSec}s · ${lastRefreshLabel}`
+                  : `Snapshot frozen at ${lastRefreshLabel}`}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleCycleInterval}
+              title="Cycle auto-refresh interval"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#0E1320] hover:bg-[#1B2335] border border-[#243047] text-[11px] font-mono font-bold text-[#CBD5E1] cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${autoRefreshEnabled ? "text-[#10B981]" : "text-[#64748B]"}`} />
+              {refreshIntervalSec}s
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleAutoRefresh}
+              aria-pressed={!autoRefreshEnabled}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                autoRefreshEnabled
+                  ? "bg-[#10B981]/15 hover:bg-[#10B981]/25 border-[#10B981]/50 text-[#10B981]"
+                  : "bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 border-[#F59E0B]/50 text-[#F59E0B]"
+              }`}
+            >
+              {autoRefreshEnabled ? (
+                <>
+                  <Pause className="w-3.5 h-3.5" />
+                  Pause
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5" />
+                  Resume
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <AccentThemePicker selected={accentTheme} onSelect={onSelectAccentTheme} />
+
+      <WebhookAlertPanel />
 
       {/* Hero Totals */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -714,3 +859,156 @@ function CostEstimationCard() {
     </div>
   );
 }
+
+interface SystemHealthSummary {
+  scorePercent: number;
+  statusLabel: "Optimal" | "Degraded" | "Critical";
+  activeCount: number;
+  closedCount: number;
+  openCount: number;
+  halfOpenCount: number;
+  recentTripCount: number;
+  providerUptimePercent: number;
+}
+
+function calculateSystemHealth(
+  providers: ProviderConfig[],
+  logs: TelemetryEntry[]
+): SystemHealthSummary {
+  if (providers.length === 0) {
+    return {
+      scorePercent: 100,
+      statusLabel: "Optimal",
+      activeCount: 0,
+      closedCount: 0,
+      openCount: 0,
+      halfOpenCount: 0,
+      recentTripCount: 0,
+      providerUptimePercent: 100,
+    };
+  }
+
+  const configured = providers.filter((p) => p.configured);
+  const activePool = configured.length > 0 ? configured : providers;
+  const closedCount = activePool.filter((p) => p.circuitState === "CLOSED").length;
+  const halfOpenCount = activePool.filter((p) => p.circuitState === "HALF_OPEN").length;
+  const openCount = activePool.filter((p) => p.circuitState === "OPEN").length;
+
+  const uptimeTotal = activePool.reduce((acc, prov) => {
+    const base =
+      prov.circuitState === "CLOSED" ? 100 : prov.circuitState === "HALF_OPEN" ? 60 : 15;
+    const adjusted = prov.circuitState === "CLOSED" && prov.latencyMs > 500 ? base - 15 : base;
+    return acc + Math.max(0, adjusted);
+  }, 0);
+  const providerUptime = uptimeTotal / activePool.length;
+
+  const recentLogs = logs.slice(0, 20);
+  const recentTripCount = recentLogs.filter(
+    (l) => l.circuitBreaker === "OPEN" || l.statusCode === 429 || l.fallbackTriggered
+  ).length;
+
+  let stabilityScore: number;
+  if (recentLogs.length === 0) {
+    const openRatio = openCount / Math.max(1, activePool.length);
+    const halfRatio = halfOpenCount / Math.max(1, activePool.length);
+    stabilityScore = Math.max(0, Math.min(100, 100 - openRatio * 60 - halfRatio * 25));
+  } else {
+    const n = recentLogs.length;
+    const openLogRatio = recentLogs.filter((l) => l.circuitBreaker === "OPEN").length / n;
+    const rate429Ratio =
+      recentLogs.filter((l) => l.statusCode === 429 || l.fallbackTriggered).length / n;
+    const httpErrRatio =
+      recentLogs.filter((l) => l.statusCode >= 400 && l.statusCode !== 429).length / n;
+    stabilityScore = Math.max(
+      0,
+      Math.min(100, 100 - openLogRatio * 45 - rate429Ratio * 25 - httpErrRatio * 30)
+    );
+  }
+
+  const scorePercent = Math.max(
+    0,
+    Math.min(100, Math.round(providerUptime * 0.55 + stabilityScore * 0.45))
+  );
+  const statusLabel: SystemHealthSummary["statusLabel"] =
+    scorePercent >= 90 ? "Optimal" : scorePercent >= 70 ? "Degraded" : "Critical";
+
+  return {
+    scorePercent,
+    statusLabel,
+    activeCount: activePool.length,
+    closedCount,
+    openCount,
+    halfOpenCount,
+    recentTripCount,
+    providerUptimePercent: Math.max(0, Math.min(100, Math.round(providerUptime))),
+  };
+}
+
+function SystemHealthHeaderCard({ health }: { health: SystemHealthSummary }) {
+  const animatedScore = useCountUp(health.scorePercent, 650);
+  const clamped = Math.max(0, Math.min(100, Math.round(animatedScore)));
+  const color =
+    health.scorePercent >= 90 ? "#10B981" : health.scorePercent >= 70 ? "#F59E0B" : "#EF4444";
+
+  const radius = 21;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = circumference * (1 - clamped / 100);
+
+  return (
+    <div
+      className="lg:col-span-7 rounded-2xl bg-[#131927] border p-4 flex items-center gap-3.5"
+      style={{ borderColor: `${color}70` }}
+      aria-label={`System health score ${health.scorePercent} percent, ${health.statusLabel}, ${health.closedCount} of ${health.activeCount} breakers closed`}
+    >
+      <div className="relative h-12 w-12 shrink-0 flex items-center justify-center">
+        <svg viewBox="0 0 52 52" className="w-12 h-12 -rotate-90" aria-hidden="true">
+          <circle
+            cx="26"
+            cy="26"
+            r={radius}
+            fill="none"
+            stroke="#1B2335"
+            strokeWidth="5"
+          />
+          <circle
+            cx="26"
+            cy="26"
+            r={radius}
+            fill="none"
+            stroke={color}
+            strokeWidth="5"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            style={{ transition: "stroke-dashoffset 0.35s ease, stroke 0.25s ease" }}
+          />
+        </svg>
+        <span
+          className="absolute text-[11px] font-extrabold font-mono"
+          style={{ color }}
+        >
+          {clamped}%
+        </span>
+      </div>
+
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <Activity className="w-3.5 h-3.5 shrink-0" style={{ color }} />
+          <span className="text-sm font-bold text-[#F1F5F9]">Overall System Health</span>
+          <span
+            className="px-2 py-0.5 rounded-md font-mono text-[10px] font-extrabold uppercase tracking-wide"
+            style={{ backgroundColor: `${color}26`, color }}
+          >
+            {health.statusLabel}
+          </span>
+        </div>
+        <div className="text-[11px] font-mono text-[#64748B] mt-0.5 truncate">
+          {health.closedCount}/{Math.max(1, health.activeCount)} breakers closed ·{" "}
+          {health.providerUptimePercent}% provider uptime · {health.recentTripCount} recent trip
+          {health.recentTripCount === 1 ? "" : "s"}
+        </div>
+      </div>
+    </div>
+  );
+}
+

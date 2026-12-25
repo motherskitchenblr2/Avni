@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { onAuthStateChanged, signOut, type User } from "firebase/auth";
 import {
   Activity,
@@ -11,6 +11,7 @@ import {
   MessageSquareCode,
   Network,
   Router,
+  Sparkles,
   X,
 } from "lucide-react";
 import { auth, isFirebaseConfigured } from "./lib/firebase";
@@ -31,6 +32,19 @@ import {
 } from "./lib/firestoreSync";
 import { AuthGate } from "./components/AuthGate";
 import type { AccentThemeId } from "./components/AccentThemePicker";
+import {
+  playCircuitTripAlertSound,
+  readCircuitAlertSoundPref,
+  saveCircuitAlertSoundPref,
+  unlockCircuitAlertAudio,
+} from "./lib/audioAlert";
+import {
+  GlassSurfaceControls,
+  readGlassPrefs,
+  saveGlassPrefs,
+  type GlassUiPrefs,
+} from "./components/GlassSurfaceControls";
+import { dispatchCircuitOpenWebhook } from "./lib/webhookAlerts";
 import { UsageDashboardView } from "./components/UsageDashboardView";
 import {
   CombosView,
@@ -99,9 +113,37 @@ function AuthenticatedConsole({ user }: { user: User }) {
     }
     return "neon-cyan";
   });
+  const [circuitAlertSound, setCircuitAlertSound] = useState<boolean>(() =>
+    readCircuitAlertSoundPref()
+  );
+  const circuitAlertSoundRef = useRef(circuitAlertSound);
+  circuitAlertSoundRef.current = circuitAlertSound;
+  const prevCircuitStatesRef = useRef<Record<string, string> | null>(null);
+  const lastSeenLogIdRef = useRef<string | null>(null);
+  const logsInitializedRef = useRef(false);
+
+  const [glassPrefs, setGlassPrefs] = useState<GlassUiPrefs>(() => readGlassPrefs());
+  const [glassMenuOpen, setGlassMenuOpen] = useState(false);
+  const glassMenuRef = useRef<HTMLDivElement | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    if (!glassMenuOpen) return;
+    function onDocClick(e: MouseEvent) {
+      if (glassMenuRef.current && !glassMenuRef.current.contains(e.target as Node)) {
+        setGlassMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [glassMenuOpen]);
+
+  function handleGlassPrefsChange(next: GlassUiPrefs) {
+    setGlassPrefs(next);
+    saveGlassPrefs(next);
+  }
 
   function handleSelectAccent(next: AccentThemeId) {
     setAccentTheme(next);
@@ -110,6 +152,20 @@ function AuthenticatedConsole({ user }: { user: User }) {
     } catch {
       // ignore storage errors
     }
+  }
+
+  function handleToggleCircuitAlertSound() {
+    setCircuitAlertSound((prev) => {
+      const next = !prev;
+      saveCircuitAlertSoundPref(next);
+      if (next) unlockCircuitAlertAudio();
+      return next;
+    });
+  }
+
+  function handleTestCircuitAlertSound() {
+    unlockCircuitAlertAudio();
+    playCircuitTripAlertSound(true);
   }
 
   const [workspace, setWorkspace] = useState<UserWorkspace>({
@@ -156,12 +212,54 @@ function AuthenticatedConsole({ user }: { user: User }) {
         setSyncError(null);
       },
       onProviders: (list) => {
-        if (list.length > 0) setProviders(list);
+        if (list.length > 0) {
+          const prior = prevCircuitStatesRef.current;
+          if (prior) {
+            const trippedProviders = list.filter((p) => {
+              const prevState = prior[p.providerId];
+              return prevState !== undefined && prevState !== "OPEN" && p.circuitState === "OPEN";
+            });
+            if (trippedProviders.length > 0) {
+              if (circuitAlertSoundRef.current) {
+                playCircuitTripAlertSound();
+              }
+              for (const tripped of trippedProviders) {
+                void dispatchCircuitOpenWebhook(
+                  tripped.providerId,
+                  tripped.name,
+                  tripped.latencyMs
+                );
+              }
+            }
+          }
+          prevCircuitStatesRef.current = Object.fromEntries(
+            list.map((p) => [p.providerId, p.circuitState])
+          );
+          setProviders(list);
+        }
       },
       onCombos: (list) => {
         if (list.length > 0) setCombos(list);
       },
-      onTelemetry: (entries) => setLogs(entries),
+      onTelemetry: (entries) => {
+        const newest = entries[0];
+        if (!newest) {
+          logsInitializedRef.current = true;
+        } else if (newest.id !== lastSeenLogIdRef.current) {
+          const isSubsequent = logsInitializedRef.current;
+          logsInitializedRef.current = true;
+          lastSeenLogIdRef.current = newest.id;
+          if (
+            isSubsequent &&
+            circuitAlertSoundRef.current &&
+            newest.circuitBreaker === "OPEN" &&
+            (newest.statusCode === 429 || newest.fallbackTriggered)
+          ) {
+            playCircuitTripAlertSound();
+          }
+        }
+        setLogs(entries);
+      },
       onError: (msg) => setSyncError(msg),
     });
 
@@ -257,6 +355,8 @@ function AuthenticatedConsole({ user }: { user: User }) {
   return (
     <div
       data-accent={accentTheme}
+      data-glass-contrast={glassPrefs.highContrastBorders ? "high" : "standard"}
+      data-glass-blur={glassPrefs.blurIntensity}
       className="min-h-screen bg-[#0B0F19] text-[#F1F5F9] flex"
     >
       {/* Desktop Sidebar */}
@@ -398,6 +498,27 @@ function AuthenticatedConsole({ user }: { user: User }) {
           </div>
 
           <div className="flex items-center gap-3">
+            <div ref={glassMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setGlassMenuOpen((v) => !v)}
+                aria-expanded={glassMenuOpen}
+                aria-label="Toggle Glass UI controls"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border border-[#243047] bg-[#0E1320] hover:bg-[#1B2335] text-[#CBD5E1] cursor-pointer transition"
+              >
+                <Sparkles className="w-3.5 h-3.5" style={{ color: "var(--omni-accent)" }} />
+                <span className="hidden sm:inline">Glass UI</span>
+              </button>
+              {glassMenuOpen && (
+                <div className="absolute right-0 mt-2 z-50">
+                  <GlassSurfaceControls
+                    prefs={glassPrefs}
+                    onChange={handleGlassPrefsChange}
+                  />
+                </div>
+              )}
+            </div>
+
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
                 syncError
@@ -433,6 +554,10 @@ function AuthenticatedConsole({ user }: { user: User }) {
               logs={logs}
               accentTheme={accentTheme}
               onSelectAccentTheme={handleSelectAccent}
+              circuitAlertSound={circuitAlertSound}
+              onToggleCircuitAlertSound={handleToggleCircuitAlertSound}
+              onTestCircuitAlertSound={handleTestCircuitAlertSound}
+              operatorEmail={user.email ?? undefined}
               onToggle429={() =>
                 updateWorkspaceFields(user.uid, { simulate429: !workspace.simulate429 })
               }

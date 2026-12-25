@@ -4,7 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.omniroute.data.model.*
 import com.example.omniroute.data.repository.OmniRouteRepository
+import com.example.omniroute.ui.alerts.WebhookAlertManager
+import com.example.omniroute.ui.alerts.WebhookConfigState
+import com.example.omniroute.ui.alerts.WebhookDeliveryResult
+import com.example.omniroute.ui.alerts.WebhookPlatform
+import com.example.omniroute.ui.audio.CircuitBreakerAlertPlayer
+import com.example.omniroute.ui.export.SecurityAuditPdfExporter
 import com.example.omniroute.ui.theme.OmniAccentTheme
+import java.io.OutputStream
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,9 +36,22 @@ enum class NavigationTab(val title: String) {
     TRAFFIC("Inspector")
 }
 
+data class SystemHealthSummary(
+    val scorePercent: Int = 100,
+    val statusLabel: String = "Optimal",
+    val activeCount: Int = 0,
+    val closedCount: Int = 0,
+    val openCount: Int = 0,
+    val halfOpenCount: Int = 0,
+    val recentTripCount: Int = 0,
+    val providerUptimePercent: Int = 100
+)
+
 class OmniRouteViewModel(
     private val repository: OmniRouteRepository,
-    initialAccentTheme: OmniAccentTheme = OmniAccentTheme.NEON_CYAN
+    private val webhookAlertManager: WebhookAlertManager? = null,
+    initialAccentTheme: OmniAccentTheme = OmniAccentTheme.NEON_CYAN,
+    initialCircuitAlertSoundEnabled: Boolean = false
 ) : ViewModel() {
 
     private val _currentTab = MutableStateFlow(NavigationTab.DASHBOARD)
@@ -39,6 +59,17 @@ class OmniRouteViewModel(
 
     private val _accentTheme = MutableStateFlow(initialAccentTheme)
     val accentTheme: StateFlow<OmniAccentTheme> = _accentTheme.asStateFlow()
+
+    private val _circuitAlertSoundEnabled = MutableStateFlow(initialCircuitAlertSoundEnabled)
+    val circuitAlertSoundEnabled: StateFlow<Boolean> = _circuitAlertSoundEnabled.asStateFlow()
+
+    private val _webhookState = MutableStateFlow(webhookAlertManager?.loadState() ?: WebhookConfigState())
+    val webhookState: StateFlow<WebhookConfigState> = _webhookState.asStateFlow()
+
+    private val _isTestingWebhook = MutableStateFlow(false)
+    val isTestingWebhook: StateFlow<Boolean> = _isTestingWebhook.asStateFlow()
+
+    private val circuitAlertPlayer = CircuitBreakerAlertPlayer()
 
     private val _providerSearchQuery = MutableStateFlow("")
     val providerSearchQuery: StateFlow<String> = _providerSearchQuery.asStateFlow()
@@ -60,9 +91,51 @@ class OmniRouteViewModel(
     val compressionEnabled = repository.compressionEnabled
     val isGenerating = repository.isGenerating
 
-    val apiUsageSnapshot: StateFlow<ApiUsageSnapshot> = combine(
+    // Dashboard live telemetry stream pause/resume & refresh interval state
+    private val _isWebSocketConnected = MutableStateFlow(true)
+    val isWebSocketConnected: StateFlow<Boolean> = _isWebSocketConnected.asStateFlow()
+
+    private val _webSocketLatencyMs = MutableStateFlow(14)
+    val webSocketLatencyMs: StateFlow<Int> = _webSocketLatencyMs.asStateFlow()
+
+    private val _livePacketStreamEnabled = MutableStateFlow(true)
+    val livePacketStreamEnabled: StateFlow<Boolean> = _livePacketStreamEnabled.asStateFlow()
+
+    private val _telemetryRefreshIntervalSec = MutableStateFlow(3)
+    val telemetryRefreshIntervalSec: StateFlow<Int> = _telemetryRefreshIntervalSec.asStateFlow()
+
+    private val _frozenDashboardLogs = MutableStateFlow<List<TelemetryLog>?>(null)
+    private val _frozenDashboardProviders = MutableStateFlow<List<Provider>?>(null)
+    private val _pendingStreamEventsCount = MutableStateFlow(0)
+    val pendingStreamEventsCount: StateFlow<Int> = _pendingStreamEventsCount.asStateFlow()
+
+    private val _lastDashboardRefreshMs = MutableStateFlow(System.currentTimeMillis())
+    val lastDashboardRefreshMs: StateFlow<Long> = _lastDashboardRefreshMs.asStateFlow()
+
+    val dashboardTelemetryLogs: StateFlow<List<TelemetryLog>> = combine(
         telemetryLogs,
+        _frozenDashboardLogs
+    ) { live, frozen ->
+        frozen ?: live
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val dashboardProviders: StateFlow<List<Provider>> = combine(
         providers,
+        _frozenDashboardProviders
+    ) { live, frozen ->
+        frozen ?: live
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val systemHealth: StateFlow<SystemHealthSummary> = combine(
+        dashboardProviders,
+        dashboardTelemetryLogs
+    ) { provList, logList ->
+        computeSystemHealth(provList, logList)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SystemHealthSummary())
+
+    val apiUsageSnapshot: StateFlow<ApiUsageSnapshot> = combine(
+        dashboardTelemetryLogs,
+        dashboardProviders,
         _usageTimeframe
     ) { logs, providerList, timeframe ->
         buildUsageSnapshot(logs, providerList, timeframe)
@@ -117,6 +190,7 @@ class OmniRouteViewModel(
 
     init {
         viewModelScope.launch {
+            var previousCircuitStates: Map<String, CircuitState>? = null
             providers.collect { list ->
                 if (list.isEmpty()) return@collect
                 val updated = _providerLatencyHistory.value.toMutableMap()
@@ -129,16 +203,70 @@ class OmniRouteViewModel(
                     }
                 }
                 _providerLatencyHistory.value = updated
+
+                val prior = previousCircuitStates
+                if (prior != null) {
+                    val newlyTrippedProviders = list.filter { prov ->
+                        val prevState = prior[prov.id]
+                        prevState != null && prevState != CircuitState.OPEN && prov.circuitState == CircuitState.OPEN
+                    }
+                    if (newlyTrippedProviders.isNotEmpty() && _circuitAlertSoundEnabled.value) {
+                        circuitAlertPlayer.playCircuitTripAlert()
+                    }
+                    if (newlyTrippedProviders.isNotEmpty() && webhookAlertManager != null) {
+                        newlyTrippedProviders.forEach { tripped ->
+                            viewModelScope.launch {
+                                val res = webhookAlertManager.notifyCircuitOpened(
+                                    providerId = tripped.id,
+                                    providerName = tripped.name,
+                                    latencyMs = tripped.latencyMs
+                                )
+                                if (res is WebhookDeliveryResult.Failure) {
+                                    _webhookState.value = _webhookState.value.copy(
+                                        lastStatusMessage = res.message,
+                                        lastStatusIsError = true
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                previousCircuitStates = list.associate { it.id to it.circuitState }
             }
         }
 
         // Incorporate latest telemetry log latency samples when new logs arrive
         viewModelScope.launch {
+            var initializedLogs = false
             var lastSeenLogId: String? = null
             telemetryLogs.collect { logs ->
-                val newest = logs.firstOrNull() ?: return@collect
+                val frozen = _frozenDashboardLogs.value
+                if (!_livePacketStreamEnabled.value && frozen != null) {
+                    val frozenIds = frozen.mapTo(mutableSetOf()) { it.id }
+                    _pendingStreamEventsCount.value = logs.count { it.id !in frozenIds }
+                } else {
+                    _lastDashboardRefreshMs.value = System.currentTimeMillis()
+                    _pendingStreamEventsCount.value = 0
+                }
+
+                val newest = logs.firstOrNull() ?: run {
+                    initializedLogs = true
+                    return@collect
+                }
                 if (newest.id == lastSeenLogId) return@collect
+                val isSubsequentEvent = initializedLogs
+                initializedLogs = true
                 lastSeenLogId = newest.id
+
+                if (
+                    isSubsequentEvent &&
+                    _circuitAlertSoundEnabled.value &&
+                    newest.circuitBreaker == CircuitState.OPEN &&
+                    (newest.statusCode == 429 || newest.fallbackTriggered)
+                ) {
+                    circuitAlertPlayer.playCircuitTripAlert()
+                }
+
                 val matchingProvider = providers.value.firstOrNull { prov ->
                     newest.provider.contains(prov.name.substringBefore(" "), ignoreCase = true) ||
                         newest.provider.contains(prov.id, ignoreCase = true)
@@ -147,10 +275,12 @@ class OmniRouteViewModel(
             }
         }
 
-        // Lightweight in-memory live telemetry ticker for smooth real-time sparklines
+        // Lightweight in-memory live telemetry ticker respecting pause/resume and interval
         viewModelScope.launch {
             while (isActive) {
-                delay(3200L)
+                val intervalMs = (_telemetryRefreshIntervalSec.value.coerceIn(3, 30)) * 1000L
+                delay(intervalMs)
+                if (!_livePacketStreamEnabled.value) continue
                 val list = providers.value
                 if (list.isNotEmpty()) {
                     val updated = _providerLatencyHistory.value.toMutableMap()
@@ -170,6 +300,7 @@ class OmniRouteViewModel(
                         updated[prov.id] = (history + nextSample).takeLast(12)
                     }
                     _providerLatencyHistory.value = updated
+                    _lastDashboardRefreshMs.value = System.currentTimeMillis()
                 }
             }
         }
@@ -417,17 +548,90 @@ class OmniRouteViewModel(
         return sb.toString()
     }
 
-    private val _isWebSocketConnected = MutableStateFlow(true)
-    val isWebSocketConnected: StateFlow<Boolean> = _isWebSocketConnected.asStateFlow()
-
-    private val _webSocketLatencyMs = MutableStateFlow(14)
-    val webSocketLatencyMs: StateFlow<Int> = _webSocketLatencyMs.asStateFlow()
-
-    private val _livePacketStreamEnabled = MutableStateFlow(true)
-    val livePacketStreamEnabled: StateFlow<Boolean> = _livePacketStreamEnabled.asStateFlow()
-
     fun toggleLivePacketStream() {
-        _livePacketStreamEnabled.value = !_livePacketStreamEnabled.value
+        val nextEnabled = !_livePacketStreamEnabled.value
+        _livePacketStreamEnabled.value = nextEnabled
+        if (nextEnabled) {
+            _frozenDashboardLogs.value = null
+            _frozenDashboardProviders.value = null
+            _pendingStreamEventsCount.value = 0
+            _lastDashboardRefreshMs.value = System.currentTimeMillis()
+        } else {
+            _frozenDashboardLogs.value = telemetryLogs.value
+            _frozenDashboardProviders.value = providers.value
+            _pendingStreamEventsCount.value = 0
+        }
+    }
+
+    fun cycleTelemetryRefreshInterval() {
+        _telemetryRefreshIntervalSec.value = when (_telemetryRefreshIntervalSec.value) {
+            3 -> 10
+            10 -> 30
+            else -> 3
+        }
+    }
+
+    private fun computeSystemHealth(
+        providerList: List<Provider>,
+        logs: List<TelemetryLog>
+    ): SystemHealthSummary {
+        if (providerList.isEmpty()) {
+            return SystemHealthSummary()
+        }
+        val activePool = providerList.filter { it.isConfigured }.ifEmpty { providerList }
+        val closedCount = activePool.count { it.circuitState == CircuitState.CLOSED }
+        val halfOpenCount = activePool.count { it.circuitState == CircuitState.HALF_OPEN }
+        val openCount = activePool.count { it.circuitState == CircuitState.OPEN }
+
+        val uptimePoints = activePool.map { prov ->
+            val base = when (prov.circuitState) {
+                CircuitState.CLOSED -> 100.0
+                CircuitState.HALF_OPEN -> 60.0
+                CircuitState.OPEN -> 15.0
+            }
+            if (prov.circuitState == CircuitState.CLOSED && prov.latencyMs > 500) {
+                (base - 15.0).coerceAtLeast(0.0)
+            } else {
+                base
+            }
+        }
+        val providerUptime = uptimePoints.average()
+
+        val recentLogs = logs.take(20)
+        val recentTripCount = recentLogs.count {
+            it.circuitBreaker == CircuitState.OPEN || it.statusCode == 429 || it.fallbackTriggered
+        }
+        val stabilityScore = if (recentLogs.isEmpty()) {
+            val openRatio = openCount.toDouble() / activePool.size.coerceAtLeast(1)
+            val halfRatio = halfOpenCount.toDouble() / activePool.size.coerceAtLeast(1)
+            (100.0 - openRatio * 60.0 - halfRatio * 25.0).coerceIn(0.0, 100.0)
+        } else {
+            val n = recentLogs.size.toDouble()
+            val openLogRatio = recentLogs.count { it.circuitBreaker == CircuitState.OPEN } / n
+            val rate429Ratio = recentLogs.count { it.statusCode == 429 || it.fallbackTriggered } / n
+            val httpErrRatio = recentLogs.count { it.statusCode >= 400 && it.statusCode != 429 } / n
+            (100.0 - openLogRatio * 45.0 - rate429Ratio * 25.0 - httpErrRatio * 30.0).coerceIn(0.0, 100.0)
+        }
+
+        val score = ((providerUptime * 0.55) + (stabilityScore * 0.45))
+            .toInt()
+            .coerceIn(0, 100)
+        val label = when {
+            score >= 90 -> "Optimal"
+            score >= 70 -> "Degraded"
+            else -> "Critical"
+        }
+
+        return SystemHealthSummary(
+            scorePercent = score,
+            statusLabel = label,
+            activeCount = activePool.size,
+            closedCount = closedCount,
+            openCount = openCount,
+            halfOpenCount = halfOpenCount,
+            recentTripCount = recentTripCount,
+            providerUptimePercent = providerUptime.toInt().coerceIn(0, 100)
+        )
     }
 
     fun suggestedUsageJsonFilename(): String {
@@ -719,6 +923,85 @@ class OmniRouteViewModel(
         repository.resetCircuitBreakers()
     }
 
+    fun toggleCircuitAlertSound() {
+        _circuitAlertSoundEnabled.value = !_circuitAlertSoundEnabled.value
+    }
+
+    fun previewCircuitAlertSound() {
+        circuitAlertPlayer.playCircuitTripAlert(force = true)
+    }
+
+    fun saveWebhookConfig(rawUrl: String?, platform: WebhookPlatform, enabled: Boolean) {
+        val manager = webhookAlertManager ?: return
+        manager.saveConfig(rawUrl, platform, enabled)
+            .onSuccess { updated -> _webhookState.value = updated }
+            .onFailure { err ->
+                _webhookState.value = _webhookState.value.copy(
+                    lastStatusMessage = err.message ?: "Unable to save webhook URL.",
+                    lastStatusIsError = true
+                )
+            }
+    }
+
+    fun toggleWebhookAlertsEnabled() {
+        val manager = webhookAlertManager ?: return
+        val current = _webhookState.value
+        if (!current.hasConfiguredUrl) {
+            _webhookState.value = current.copy(
+                lastStatusMessage = "Save a valid Discord or Slack webhook URL first.",
+                lastStatusIsError = true
+            )
+            return
+        }
+        val next = manager.setEnabled(!current.enabled)
+        _webhookState.value = next.copy(
+            lastStatusMessage = if (next.enabled) "Webhook trip alerts enabled." else "Webhook trip alerts paused.",
+            lastStatusIsError = false
+        )
+    }
+
+    fun clearWebhookConfig() {
+        val manager = webhookAlertManager ?: return
+        _webhookState.value = manager.clearConfig()
+    }
+
+    fun sendTestWebhookAlert(draftUrl: String? = null, draftPlatform: WebhookPlatform? = null) {
+        val manager = webhookAlertManager ?: return
+        if (_isTestingWebhook.value) return
+        viewModelScope.launch {
+            _isTestingWebhook.value = true
+            try {
+                when (val result = manager.sendTestAlert(draftUrl, draftPlatform)) {
+                    is WebhookDeliveryResult.Success -> {
+                        _webhookState.value = _webhookState.value.copy(
+                            lastStatusMessage = result.message,
+                            lastStatusIsError = false
+                        )
+                    }
+                    is WebhookDeliveryResult.Failure -> {
+                        _webhookState.value = _webhookState.value.copy(
+                            lastStatusMessage = result.message,
+                            lastStatusIsError = true
+                        )
+                    }
+                }
+            } finally {
+                _isTestingWebhook.value = false
+            }
+        }
+    }
+
+    fun suggestedSecurityAuditPdfFilename(): String = SecurityAuditPdfExporter.suggestedFilename()
+
+    fun writeSecurityAuditPdf(outputStream: OutputStream, operatorEmail: String?) {
+        SecurityAuditPdfExporter.writeAuditPdf(
+            outputStream = outputStream,
+            providers = providers.value,
+            telemetryLogs = telemetryLogs.value,
+            operatorEmail = operatorEmail
+        )
+    }
+
     fun setPromptInput(text: String) {
         _promptInput.value = text
     }
@@ -747,6 +1030,7 @@ class OmniRouteViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        circuitAlertPlayer.release()
         repository.close()
     }
 

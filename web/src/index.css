@@ -17,6 +17,11 @@
   --omni-accent: #00f0ff;
   --omni-accent-glow: rgba(0, 240, 255, 0.22);
   --omni-accent-soft: rgba(0, 240, 255, 0.14);
+  --omni-glass-blur: 6px;
+  --omni-glass-border: #243047;
+  --omni-glass-highlight: none;
+  --omni-surface-glass: rgba(19, 25, 39, 0.9);
+  --omni-card-deep-glass: rgba(14, 19, 32, 0.88);
 }
 
 [data-accent="electric-purple"] {
@@ -29,6 +34,57 @@
   --omni-accent: #10b981;
   --omni-accent-glow: rgba(16, 185, 129, 0.24);
   --omni-accent-soft: rgba(16, 185, 129, 0.15);
+}
+
+[data-glass-blur="off"] {
+  --omni-glass-blur: 0px;
+  --omni-surface-glass: #131927;
+  --omni-card-deep-glass: #0e1320;
+}
+
+[data-glass-blur="subtle"] {
+  --omni-glass-blur: 6px;
+  --omni-surface-glass: rgba(19, 25, 39, 0.9);
+  --omni-card-deep-glass: rgba(14, 19, 32, 0.88);
+}
+
+[data-glass-blur="medium"] {
+  --omni-glass-blur: 12px;
+  --omni-surface-glass: rgba(19, 25, 39, 0.78);
+  --omni-card-deep-glass: rgba(14, 19, 32, 0.76);
+}
+
+[data-glass-blur="strong"] {
+  --omni-glass-blur: 20px;
+  --omni-surface-glass: rgba(19, 25, 39, 0.66);
+  --omni-card-deep-glass: rgba(14, 19, 32, 0.64);
+}
+
+[data-glass-contrast="high"] {
+  --omni-glass-border: rgba(148, 163, 184, 0.42);
+  --omni-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 0 1px rgba(148, 163, 184, 0.12);
+}
+
+[data-glass-blur] main div[class*="bg-[#131927]"] {
+  background-color: var(--omni-surface-glass);
+  backdrop-filter: blur(var(--omni-glass-blur));
+  -webkit-backdrop-filter: blur(var(--omni-glass-blur));
+}
+
+[data-glass-blur] main div[class*="bg-[#0E1320]"] {
+  background-color: var(--omni-card-deep-glass);
+  backdrop-filter: blur(var(--omni-glass-blur));
+  -webkit-backdrop-filter: blur(var(--omni-glass-blur));
+}
+
+[data-glass-contrast="high"] main div[class*="border-[#243047]"] {
+  border-color: var(--omni-glass-border);
+  box-shadow: var(--omni-glass-highlight);
+}
+
+[data-glass-contrast="high"] aside,
+[data-glass-contrast="high"] header {
+  border-color: var(--omni-glass-border);
 }
 
 body {

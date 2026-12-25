@@ -26,6 +26,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.omniroute.data.repository.OmniRouteRepository
 import com.example.omniroute.ui.NavigationTab
 import com.example.omniroute.ui.OmniRouteViewModel
+import com.example.omniroute.ui.alerts.WebhookAlertManager
 import com.example.omniroute.ui.auth.AuthScreen
 import com.example.omniroute.ui.auth.signOutCleanly
 import com.example.omniroute.ui.screens.*
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
         val initialAccent = OmniAccentTheme.fromId(
             prefs.getString("accent_theme", OmniAccentTheme.NEON_CYAN.id)
         )
+        val initialCircuitAlertSound = prefs.getBoolean("circuit_alert_sound_enabled", false)
 
         setContent {
             var currentAccent by remember { mutableStateOf(initialAccent) }
@@ -59,6 +61,10 @@ class MainActivity : ComponentActivity() {
                             currentAccent = next
                             prefs.edit().putString("accent_theme", next.id).apply()
                         }
+                    },
+                    initialCircuitAlertSoundEnabled = initialCircuitAlertSound,
+                    onCircuitAlertSoundChanged = { enabled ->
+                        prefs.edit().putBoolean("circuit_alert_sound_enabled", enabled).apply()
                     }
                 )
             }
@@ -69,7 +75,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun OmniRouteAuthHost(
     initialAccentTheme: OmniAccentTheme,
-    onAccentThemeChanged: (OmniAccentTheme) -> Unit
+    onAccentThemeChanged: (OmniAccentTheme) -> Unit,
+    initialCircuitAlertSoundEnabled: Boolean,
+    onCircuitAlertSoundChanged: (Boolean) -> Unit
 ) {
     val auth = remember { Firebase.auth }
     var currentUser by remember { mutableStateOf(auth.currentUser) }
@@ -96,7 +104,9 @@ private fun OmniRouteAuthHost(
                     initializer {
                         OmniRouteViewModel(
                             repository = OmniRouteRepository(appContext),
-                            initialAccentTheme = initialAccentTheme
+                            webhookAlertManager = WebhookAlertManager(appContext),
+                            initialAccentTheme = initialAccentTheme,
+                            initialCircuitAlertSoundEnabled = initialCircuitAlertSoundEnabled
                         )
                     }
                 }
@@ -108,6 +118,10 @@ private fun OmniRouteAuthHost(
             val activeAccent by viewModel.accentTheme.collectAsState()
             LaunchedEffect(activeAccent) {
                 onAccentThemeChanged(activeAccent)
+            }
+            val activeCircuitAlertSound by viewModel.circuitAlertSoundEnabled.collectAsState()
+            LaunchedEffect(activeCircuitAlertSound) {
+                onCircuitAlertSoundChanged(activeCircuitAlertSound)
             }
             OmniRouteApp(
                 viewModel = viewModel,
