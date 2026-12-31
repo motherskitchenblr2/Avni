@@ -3,14 +3,17 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
-  type Timestamp,
+  where,
+  writeBatch,
   type Unsubscribe,
 } from "firebase/firestore";
 import type { User } from "firebase/auth";
@@ -568,4 +571,42 @@ export async function appendTelemetryLogInCloud(
 export async function deleteTelemetryLogInCloud(uid: string, logId: string): Promise<void> {
   if (!db) return;
   await deleteDoc(doc(db, "users", uid, "telemetryLogs", logId));
+}
+
+export async function countTelemetryLogsOlderThanDaysInCloud(
+  uid: string,
+  days: number
+): Promise<number> {
+  if (!db) return 0;
+  const safeDays = Math.min(365, Math.max(1, Math.round(days)));
+  const cutoffTs = Timestamp.fromMillis(Date.now() - safeDays * 86_400_000);
+  const q = query(
+    collection(db, "users", uid, "telemetryLogs"),
+    where("createdAt", "<", cutoffTs)
+  );
+  const snap = await getDocs(q);
+  return snap.size;
+}
+
+export async function pruneTelemetryLogsOlderThanDaysInCloud(
+  uid: string,
+  days: number
+): Promise<number> {
+  if (!db) return 0;
+  const safeDays = Math.min(365, Math.max(1, Math.round(days)));
+  const cutoffTs = Timestamp.fromMillis(Date.now() - safeDays * 86_400_000);
+  const q = query(
+    collection(db, "users", uid, "telemetryLogs"),
+    where("createdAt", "<", cutoffTs)
+  );
+  const snap = await getDocs(q);
+  const docs = snap.docs;
+  for (let i = 0; i < docs.length; i += 400) {
+    const batch = writeBatch(db);
+    for (const d of docs.slice(i, i + 400)) {
+      batch.delete(d.ref);
+    }
+    await batch.commit();
+  }
+  return docs.length;
 }

@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -30,10 +31,29 @@ import com.example.omniroute.ui.components.CircuitBadge
 import com.example.omniroute.ui.components.EditApiKeyDialog
 import com.example.omniroute.ui.components.EditRateLimitDialog
 import com.example.omniroute.ui.components.ProviderMiniSparklineChart
+import com.example.omniroute.ui.security.KeyRotationManager
+import com.example.omniroute.ui.security.KeyRotationSchedule
+import com.example.omniroute.ui.security.RotationIntervalDays
 import com.example.omniroute.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private enum class TokenCheckStatus {
+    VERIFIED,
+    HIGH_LATENCY,
+    CIRCUIT_OPEN,
+    NO_MASK
+}
+
+private data class TokenCheckResult(
+    val status: TokenCheckStatus,
+    val latencyMs: Int,
+    val maskedHint: String,
+    val checkedAtMs: Long
+)
 
 @Composable
 fun ProvidersScreen(
@@ -50,6 +70,57 @@ fun ProvidersScreen(
     val autoPingCountdownSec by viewModel.autoPingCountdownSec.collectAsState()
     val isPingingAll by viewModel.isPingingAll.collectAsState()
     val lastAutoPingTimestampMs by viewModel.lastAutoPingTimestampMs.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val rotationManager = remember(context) { KeyRotationManager(context) }
+    var rotationSchedules by remember(rotationManager) {
+        mutableStateOf(rotationManager.loadAll())
+    }
+    val latestProviders by rememberUpdatedState(providers)
+    var tokenCheckResults by remember { mutableStateOf<Map<String, TokenCheckResult>>(emptyMap()) }
+    var isVerifyingTokens by remember { mutableStateOf(false) }
+    var verifyProgressText by remember { mutableStateOf<String?>(null) }
+    var lastTokenVerifyMs by remember { mutableStateOf<Long?>(null) }
+
+    fun runTokenConnectivityVerification() {
+        if (isVerifyingTokens) return
+        isVerifyingTokens = true
+        val targets = latestProviders.filter { it.isConfigured }.ifEmpty { latestProviders }
+        scope.launch {
+            val updated = tokenCheckResults.toMutableMap()
+            targets.forEachIndexed { index, target ->
+                val safeHint = KeyRotationManager.sanitizeMaskedHint(
+                    target.keyMask.ifBlank {
+                        if (target.isConfigured) "Configured" else "Not configured"
+                    }
+                )
+                verifyProgressText = "Checking ${index + 1}/${targets.size}: ${target.name} ($safeHint)"
+                viewModel.testProvider(target.id)
+                delay(150L)
+                val refreshed = latestProviders.firstOrNull { it.id == target.id } ?: target
+                val hasValidMask = refreshed.isConfigured &&
+                    refreshed.keyMask.isNotBlank() &&
+                    (refreshed.keyMask.contains('•') || refreshed.keyMask.contains('*'))
+                val status = when {
+                    refreshed.circuitState == CircuitState.OPEN -> TokenCheckStatus.CIRCUIT_OPEN
+                    !hasValidMask -> TokenCheckStatus.NO_MASK
+                    refreshed.latencyMs > 300 -> TokenCheckStatus.HIGH_LATENCY
+                    else -> TokenCheckStatus.VERIFIED
+                }
+                updated[target.id] = TokenCheckResult(
+                    status = status,
+                    latencyMs = refreshed.latencyMs,
+                    maskedHint = safeHint,
+                    checkedAtMs = System.currentTimeMillis()
+                )
+                tokenCheckResults = updated.toMap()
+            }
+            lastTokenVerifyMs = System.currentTimeMillis()
+            verifyProgressText = null
+            isVerifyingTokens = false
+        }
+    }
+
     val activeEndpointCount = remember(providers) {
         val configured = providers.count { it.isConfigured }
         if (configured > 0) configured else providers.size
@@ -115,6 +186,18 @@ fun ProvidersScreen(
             lastCheckedMs = lastAutoPingTimestampMs,
             onToggleEnabled = { viewModel.toggleAutoPing() },
             onPingAllNow = { viewModel.pingAllActiveProviders() }
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Automated Gateway Token Connectivity Verification (masked hints only)
+        TokenConnectivityVerifyBar(
+            isVerifying = isVerifyingTokens,
+            progressText = verifyProgressText,
+            results = tokenCheckResults,
+            targetCount = activeEndpointCount,
+            lastVerifiedMs = lastTokenVerifyMs,
+            onVerifyTokens = { runTokenConnectivityVerification() }
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -192,9 +275,39 @@ fun ProvidersScreen(
             items(providers, key = { it.id }) { provider ->
                 val history = latencyHistoryMap[provider.id]
                     ?: listOf(provider.latencyMs, provider.latencyMs)
+                val maskedHint = remember(provider.keyMask, provider.isConfigured) {
+                    KeyRotationManager.sanitizeMaskedHint(
+                        provider.keyMask.ifBlank {
+                            if (provider.isConfigured) "Configured" else "Not configured"
+                        }
+                    )
+                }
                 ProviderItemCard(
                     provider = provider,
                     latencyHistory = history,
+                    rotationSchedule = rotationSchedules[provider.id],
+                    tokenCheckResult = tokenCheckResults[provider.id],
+                    displayMaskedHint = maskedHint,
+                    onToggleRotationEnabled = { nextEnabled ->
+                        rotationSchedules = rotationManager.setEnabled(
+                            providerId = provider.id,
+                            enabled = nextEnabled,
+                            currentMaskedHint = maskedHint
+                        )
+                    },
+                    onSelectRotationInterval = { days ->
+                        rotationSchedules = rotationManager.setIntervalDays(
+                            providerId = provider.id,
+                            days = days,
+                            currentMaskedHint = maskedHint
+                        )
+                    },
+                    onMarkKeyRotated = {
+                        rotationSchedules = rotationManager.markRotated(
+                            providerId = provider.id,
+                            currentMaskedHint = maskedHint
+                        )
+                    },
                     onEditKey = { viewModel.openEditProvider(provider) },
                     onEditRateLimits = { viewModel.openRateLimitEditor(provider) },
                     onTestPing = { viewModel.testProvider(provider.id) }
@@ -208,6 +321,12 @@ fun ProvidersScreen(
 private fun ProviderItemCard(
     provider: Provider,
     latencyHistory: List<Int>,
+    rotationSchedule: KeyRotationSchedule?,
+    tokenCheckResult: TokenCheckResult?,
+    displayMaskedHint: String,
+    onToggleRotationEnabled: (Boolean) -> Unit,
+    onSelectRotationInterval: (Int) -> Unit,
+    onMarkKeyRotated: () -> Unit,
     onEditKey: () -> Unit,
     onEditRateLimits: () -> Unit,
     onTestPing: () -> Unit
@@ -247,21 +366,49 @@ private fun ProviderItemCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.Speed,
-                        contentDescription = null,
-                        tint = if (provider.latencyMs < 120) OmniGreen else if (provider.latencyMs < 250) OmniCyan else OmniYellow,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        "${provider.latencyMs} ms",
-                        color = OmniTextPrimary,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.Speed,
+                            contentDescription = null,
+                            tint = if (provider.latencyMs < 120) OmniGreen else if (provider.latencyMs < 250) OmniCyan else OmniYellow,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            "${provider.latencyMs} ms",
+                            color = OmniTextPrimary,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    tokenCheckResult?.let { check ->
+                        val (label, tint) = when (check.status) {
+                            TokenCheckStatus.VERIFIED -> "TOKEN OK · ${check.latencyMs}ms" to OmniGreen
+                            TokenCheckStatus.HIGH_LATENCY -> "SLOW · ${check.latencyMs}ms" to OmniYellow
+                            TokenCheckStatus.CIRCUIT_OPEN -> "CIRCUIT OPEN" to OmniRed
+                            TokenCheckStatus.NO_MASK -> "NO MASK" to OmniTextMuted
+                        }
+                        Surface(
+                            color = tint.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(6.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, tint.copy(alpha = 0.4f)),
+                            modifier = Modifier.testTag("provider_token_status_${provider.id}")
+                        ) {
+                            Text(
+                                text = label,
+                                color = tint,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
 
                 Surface(
@@ -455,6 +602,18 @@ private fun ProviderItemCard(
                 }
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Automated API Key Rotation Schedule (local metadata + masked hint only)
+            KeyRotationScheduleStrip(
+                providerId = provider.id,
+                schedule = rotationSchedule,
+                displayMaskedHint = displayMaskedHint,
+                onToggleEnabled = onToggleRotationEnabled,
+                onSelectInterval = onSelectRotationInterval,
+                onMarkRotated = onMarkKeyRotated
+            )
+
             Spacer(modifier = Modifier.height(12.dp))
             HorizontalDivider(color = OmniBorder)
             Spacer(modifier = Modifier.height(8.dp))
@@ -525,6 +684,191 @@ private fun formatRateCompact(value: Int): String = when {
         if (value % 1_000 == 0) "${value / 1_000}K" else String.format(Locale.US, "%.1fK", k)
     }
     else -> value.toString()
+}
+
+@Composable
+private fun KeyRotationScheduleStrip(
+    providerId: String,
+    schedule: KeyRotationSchedule?,
+    displayMaskedHint: String,
+    onToggleEnabled: (Boolean) -> Unit,
+    onSelectInterval: (Int) -> Unit,
+    onMarkRotated: () -> Unit
+) {
+    val isEnabled = schedule?.enabled == true
+    val selectedDays = KeyRotationManager.sanitizeInterval(schedule?.intervalDays ?: 90)
+    val status = remember(schedule) { KeyRotationManager.computeStatus(schedule) }
+    val statusColor = when {
+        status.isDue -> OmniRed
+        status.isDueSoon -> OmniYellow
+        isEnabled -> OmniGreen
+        else -> OmniTextMuted
+    }
+    val lastRotatedText = remember(schedule?.lastRotatedAtMs) {
+        val ts = schedule?.lastRotatedAtMs ?: 0L
+        if (ts <= 0L) {
+            "Never recorded"
+        } else {
+            SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(ts))
+        }
+    }
+    val hintToShow = KeyRotationManager.sanitizeMaskedHint(
+        schedule?.maskedHint?.takeIf { it.isNotBlank() && it != "No key mask" } ?: displayMaskedHint
+    )
+
+    Surface(
+        color = OmniCardDeep,
+        shape = RoundedCornerShape(10.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            width = 1.dp,
+            color = when {
+                status.isDue -> OmniRed.copy(alpha = 0.55f)
+                status.isDueSoon -> OmniYellow.copy(alpha = 0.5f)
+                isEnabled -> OmniGreen.copy(alpha = 0.28f)
+                else -> OmniBorder.copy(alpha = 0.7f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("key_rotation_card_$providerId")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Autorenew,
+                        contentDescription = "API key rotation schedule",
+                        tint = statusColor,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Key Rotation",
+                                color = OmniTextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            status.badgeLabel?.let { badge ->
+                                Surface(
+                                    color = statusColor.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(4.dp)
+                                ) {
+                                    Text(
+                                        text = badge,
+                                        color = statusColor,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 0.4.sp,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "${status.countdownLabel} · $hintToShow",
+                            color = if (status.isDue || status.isDueSoon) statusColor else OmniTextMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
+                Switch(
+                    checked = isEnabled,
+                    onCheckedChange = onToggleEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = OmniBg,
+                        checkedTrackColor = OmniGreen,
+                        uncheckedThumbColor = OmniTextSecondary,
+                        uncheckedTrackColor = OmniSurfaceVariant
+                    ),
+                    modifier = Modifier.testTag("key_rotation_toggle_$providerId")
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RotationIntervalDays.entries.forEach { option ->
+                    val selected = selectedDays == option.days && isEnabled
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectInterval(option.days) },
+                        label = {
+                            Text(
+                                text = option.label,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = OmniCyan.copy(alpha = 0.2f),
+                            selectedLabelColor = OmniCyan,
+                            containerColor = OmniSurface,
+                            labelColor = OmniTextSecondary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = OmniBorder,
+                            selectedBorderColor = OmniCyan.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("key_rotation_${option.days}d_$providerId")
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onMarkRotated,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = OmniGreen),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, OmniGreen.copy(alpha = 0.55f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("key_rotation_mark_rotated_$providerId")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Mark Rotated", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Text(
+                text = "Last rotated: $lastRotatedText · local metadata only (no raw secrets)",
+                color = OmniTextMuted,
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+    }
 }
 
 @Composable
@@ -656,6 +1000,124 @@ private fun AutoPingMonitorBar(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (isPingingAll) "Pinging..." else "Ping Now",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TokenConnectivityVerifyBar(
+    isVerifying: Boolean,
+    progressText: String?,
+    results: Map<String, TokenCheckResult>,
+    targetCount: Int,
+    lastVerifiedMs: Long?,
+    onVerifyTokens: () -> Unit
+) {
+    val verifiedCount = remember(results) { results.values.count { it.status == TokenCheckStatus.VERIFIED } }
+    val warnCount = remember(results) {
+        results.values.count { it.status == TokenCheckStatus.HIGH_LATENCY || it.status == TokenCheckStatus.CIRCUIT_OPEN }
+    }
+    val noMaskCount = remember(results) { results.values.count { it.status == TokenCheckStatus.NO_MASK } }
+    val lastTimeLabel = remember(lastVerifiedMs) {
+        if (lastVerifiedMs == null) "Not run"
+        else SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(lastVerifiedMs))
+    }
+    val borderColor = when {
+        isVerifying -> OmniPurple.copy(alpha = 0.6f)
+        warnCount > 0 -> OmniYellow.copy(alpha = 0.45f)
+        verifiedCount > 0 -> OmniGreen.copy(alpha = 0.42f)
+        else -> OmniBorder
+    }
+
+    Surface(
+        color = OmniCardDeep,
+        shape = RoundedCornerShape(14.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("providers_token_verify_bar")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VerifiedUser,
+                        contentDescription = "Gateway token connectivity verifier",
+                        tint = if (isVerifying) OmniPurple else if (warnCount > 0) OmniYellow else OmniGreen,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Column {
+                        Text(
+                            text = if (isVerifying) "Verifying Gateway Tokens..." else "Token Connectivity Check",
+                            color = OmniTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = progressText
+                                ?: if (results.isEmpty()) {
+                                    "$targetCount endpoints ready · masked hints only (raw secrets never read)"
+                                } else {
+                                    "$verifiedCount ok · $warnCount alert · $noMaskCount no mask · Last $lastTimeLabel"
+                                },
+                            color = OmniTextMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onVerifyTokens,
+                    enabled = !isVerifying,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = OmniPurple,
+                        disabledContentColor = OmniTextMuted
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        if (!isVerifying) OmniPurple.copy(alpha = 0.6f) else OmniBorder
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("providers_verify_tokens_btn")
+                ) {
+                    if (isVerifying) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = OmniPurple
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.WifiTethering,
+                            contentDescription = "Run automated token connectivity check",
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isVerifying) "Checking..." else "Verify Tokens",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )

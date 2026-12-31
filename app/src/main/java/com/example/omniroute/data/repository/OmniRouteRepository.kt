@@ -773,6 +773,72 @@ class OmniRouteRepository(
         }
     }
 
+    suspend fun countLogsOlderThanDays(days: Int): Result<Int> {
+        val safeDays = days.coerceIn(1, 365)
+        val cutoffMs = System.currentTimeMillis() - safeDays * 86_400_000L
+        val localCount = _telemetryLogs.value.count { it.timestampMs < cutoffMs }
+        val uid = try {
+            requireUserId()
+        } catch (_: Exception) {
+            return Result.success(localCount)
+        }
+        val path = "users/$uid/telemetryLogs"
+        return try {
+            val cutoffTs = com.google.firebase.Timestamp(java.util.Date(cutoffMs))
+            val snap = firestore.collection("users").document(uid)
+                .collection("telemetryLogs")
+                .whereLessThan("createdAt", cutoffTs)
+                .get()
+                .await()
+            Result.success(maxOf(localCount, snap.size()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pruneLogsOlderThanDays(days: Int): Result<Int> {
+        val safeDays = days.coerceIn(1, 365)
+        val cutoffMs = System.currentTimeMillis() - safeDays * 86_400_000L
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid/telemetryLogs"
+        return try {
+            val cutoffTs = com.google.firebase.Timestamp(java.util.Date(cutoffMs))
+            val snap = firestore.collection("users").document(uid)
+                .collection("telemetryLogs")
+                .whereLessThan("createdAt", cutoffTs)
+                .get()
+                .await()
+            val docs = snap.documents
+            val deletedIds = docs.mapTo(mutableSetOf()) { it.id }
+
+            docs.chunked(400).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc -> batch.delete(doc.reference) }
+                batch.commit().await()
+            }
+
+            // Immediately prune matching entries from local state for fast UI feedback
+            val beforeLocal = _telemetryLogs.value.size
+            _telemetryLogs.value = _telemetryLogs.value.filter { log ->
+                log.id !in deletedIds && log.timestampMs >= cutoffMs
+            }
+            val localRemoved = (beforeLocal - _telemetryLogs.value.size).coerceAtLeast(0)
+            Result.success(maxOf(docs.size, localRemoved))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     fun close() {
         repoScope.cancel()
     }

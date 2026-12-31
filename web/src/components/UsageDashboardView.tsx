@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { ProviderConfig, TelemetryEntry, UsageTimeframe } from "../types/omniroute";
 import {
+  buildProviderPercentileMetrics,
   buildUsageCsv,
   buildUsageJson,
   buildUsageSnapshot,
@@ -23,6 +24,7 @@ import {
 import {
   AreaSparklineSvg,
   EfficiencyDonutSvg,
+  GatewayPercentileThroughputSvg,
   GroupedGradientBarSvg,
   ProviderLatencyThroughputSvg,
   VariableRadiusRosePieSvg,
@@ -50,6 +52,8 @@ export function UsageDashboardView({
   const [showLatency, setShowLatency] = useState(false);
   const [sortByLatency, setSortByLatency] = useState(false);
   const [selectedPerfIdx, setSelectedPerfIdx] = useState(0);
+  const [percentileSort, setPercentileSort] = useState<"p99" | "p50" | "tps">("p99");
+  const [selectedPercentilePid, setSelectedPercentilePid] = useState<string | null>(null);
   const [csvExported, setCsvExported] = useState(false);
   const [jsonExported, setJsonExported] = useState(false);
 
@@ -130,6 +134,18 @@ export function UsageDashboardView({
 
   const focusedPerf =
     sortedPerformance[Math.min(selectedPerfIdx, Math.max(0, sortedPerformance.length - 1))] ??
+    null;
+
+  const percentileMetrics = useMemo(() => {
+    const raw = buildProviderPercentileMetrics(displayedLogs, displayedProviders);
+    if (percentileSort === "p50") return [...raw].sort((a, b) => a.p50Ms - b.p50Ms);
+    if (percentileSort === "tps") return [...raw].sort((a, b) => b.throughputTps - a.throughputTps);
+    return [...raw].sort((a, b) => b.p99Ms - a.p99Ms);
+  }, [displayedLogs, displayedProviders, percentileSort]);
+
+  const focusedPercentile =
+    percentileMetrics.find((m) => m.providerId === selectedPercentilePid) ??
+    percentileMetrics[0] ??
     null;
 
   const selectedGroup = snapshot.barGroups[selectedBarIdx] ?? snapshot.barGroups[0];
@@ -579,6 +595,106 @@ export function UsageDashboardView({
                 <div className="text-right">
                   <div className="font-bold text-[#EC4899]">{focusedPerf.throughputTps} tok/s</div>
                   <div className="text-[10px] text-[#64748B]">Throughput</div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Dedicated API Gateway Throughput & Latency Percentile Breakdown (p50 / p95 / p99) */}
+      {percentileMetrics.length > 0 && (
+        <div className="rounded-2xl bg-[#131927] border border-[#243047] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-[#F1F5F9]">
+                Throughput &amp; Latency Percentiles
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                p50, p95, and p99 tail-latency spread paired with live gateway throughput (tok/s)
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-3 text-[11px] text-[#94A3B8]">
+                <LegendDot color="#00F0FF" label="p50" />
+                <LegendDot color="#F59E0B" label="p95" />
+                <LegendDot color="#EF4444" label="p99" />
+                <LegendDot color="#EC4899" label="tok/s" />
+              </div>
+
+              <div className="inline-flex rounded-lg bg-[#0E1320] p-0.5 border border-[#243047] text-xs font-mono">
+                {(
+                  [
+                    ["p99", "p99", "#EF4444"],
+                    ["p50", "p50", "#00F0FF"],
+                    ["tps", "tok/s", "#EC4899"],
+                  ] as const
+                ).map(([id, label, color]) => {
+                  const active = percentileSort === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setPercentileSort(id)}
+                      className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                        active ? "bg-[#1B2335]" : "text-[#64748B]"
+                      }`}
+                      style={active ? { color } : undefined}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <GatewayPercentileThroughputSvg
+            metrics={percentileMetrics}
+            selectedProviderId={focusedPercentile?.providerId ?? null}
+            onSelectProvider={setSelectedPercentilePid}
+          />
+
+          {focusedPercentile && (
+            <div className="rounded-xl bg-[#0E1320] border border-[#243047]/80 px-4 py-3 flex flex-wrap items-center justify-between gap-4 text-xs">
+              <div>
+                <div className="font-bold text-[#F1F5F9]">
+                  {focusedPercentile.providerName}{" "}
+                  <span className="font-mono text-[#64748B]">
+                    ({focusedPercentile.circuitState})
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono text-[#94A3B8]">
+                  {focusedPercentile.sampleCount > 0
+                    ? `${focusedPercentile.sampleCount} live sample${focusedPercentile.sampleCount === 1 ? "" : "s"} · ${focusedPercentile.sourceLabel}`
+                    : "Baseline tail profile · EST"}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-5 font-mono">
+                <div>
+                  <div className="text-[10px] text-[#64748B]">p50</div>
+                  <div className="font-bold text-[#00F0FF]">{focusedPercentile.p50Ms} ms</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[#64748B]">p95</div>
+                  <div className="font-bold text-[#F59E0B]">{focusedPercentile.p95Ms} ms</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[#64748B]">p99</div>
+                  <div className="font-bold text-[#EF4444]">{focusedPercentile.p99Ms} ms</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[#64748B]">Spread</div>
+                  <div className="font-bold text-[#F1F5F9]">
+                    +{Math.max(0, focusedPercentile.p99Ms - focusedPercentile.p50Ms)} ms
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[#64748B]">Throughput</div>
+                  <div className="font-bold text-[#EC4899]">
+                    {focusedPercentile.throughputTps} t/s
+                  </div>
                 </div>
               </div>
             </div>

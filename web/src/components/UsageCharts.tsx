@@ -1,4 +1,5 @@
 import type {
+  ProviderPercentileMetric,
   ProviderPerformanceMetric,
   ProviderShare,
   TokenSavingsBarGroup,
@@ -502,6 +503,209 @@ export function ProviderLatencyThroughputSvg({
             >
               {item.throughputTps} t/s
             </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+export function GatewayPercentileThroughputSvg({
+  metrics,
+  selectedProviderId,
+  onSelectProvider,
+}: {
+  metrics: ProviderPercentileMetric[];
+  selectedProviderId: string | null;
+  onSelectProvider: (providerId: string) => void;
+}) {
+  if (metrics.length === 0) return null;
+
+  const rawMax = Math.max(300, ...metrics.map((m) => m.p99Ms));
+  const maxP99 = Math.ceil(rawMax / 100) * 100;
+  const maxTps = Math.max(100, ...metrics.map((m) => m.throughputTps));
+
+  const width = 580;
+  const rowH = 50;
+  const topPad = 24;
+  const bottomPad = 14;
+  const height = topPad + bottomPad + metrics.length * rowH;
+
+  const leftColW = 92;
+  const rightColW = 92;
+  const trackX = leftColW;
+  const trackW = width - leftColW - rightColW;
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="w-full h-auto select-none"
+      role="img"
+      aria-label="API gateway throughput and p50, p95, p99 latency percentile chart"
+    >
+      <defs>
+        <linearGradient id="pct-tail-grad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="#00F0FF" />
+          <stop offset="55%" stopColor="#F59E0B" />
+          <stop offset="100%" stopColor="#EF4444" />
+        </linearGradient>
+      </defs>
+
+      {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+        const x = trackX + trackW * frac;
+        return (
+          <g key={frac}>
+            <line
+              x1={x}
+              y1={topPad - 4}
+              x2={x}
+              y2={height - bottomPad}
+              stroke="#243047"
+              strokeOpacity="0.55"
+              strokeDasharray={frac === 0 || frac === 1 ? undefined : "4 4"}
+              strokeWidth="0.9"
+            />
+            <text
+              x={x}
+              y={13}
+              textAnchor={frac === 0 ? "start" : frac === 1 ? "end" : "middle"}
+              fontSize="9"
+              fontFamily="monospace"
+              fill="#64748B"
+            >
+              {Math.round(maxP99 * frac)}ms
+            </text>
+          </g>
+        );
+      })}
+
+      {metrics.map((item, idx) => {
+        const rowY = topPad + idx * rowH;
+        const centerY = rowY + rowH / 2 - 2;
+        const isSelected = selectedProviderId === item.providerId;
+
+        const x50 = trackX + trackW * Math.max(0, Math.min(1, item.p50Ms / maxP99));
+        const x95 = trackX + trackW * Math.max(0, Math.min(1, item.p95Ms / maxP99));
+        const x99 = trackX + trackW * Math.max(0, Math.min(1, item.p99Ms / maxP99));
+        const spanW = Math.max(4, x99 - x50);
+
+        const tpsW = 68 * Math.max(0.08, Math.min(1, item.throughputTps / maxTps));
+        const statusColor =
+          item.circuitState === "OPEN"
+            ? "#EF4444"
+            : item.circuitState === "HALF_OPEN"
+              ? "#F59E0B"
+              : "#10B981";
+
+        return (
+          <g
+            key={item.providerId}
+            onClick={() => onSelectProvider(item.providerId)}
+            className="cursor-pointer"
+          >
+            <rect
+              x={2}
+              y={rowY + 2}
+              width={width - 4}
+              height={rowH - 8}
+              rx={10}
+              fill={isSelected ? "#1B2335" : "#0E1320"}
+              fillOpacity={isSelected ? 0.92 : 0.65}
+              stroke={isSelected ? "#00F0FF" : "#243047"}
+              strokeOpacity={isSelected ? 0.65 : 0.55}
+              strokeWidth={1}
+            />
+
+            {/* Provider code & source badge */}
+            <circle cx={15} cy={centerY - 4} r={3.5} fill={statusColor} />
+            <text
+              x={25}
+              y={centerY}
+              fontSize="11"
+              fontWeight="700"
+              fontFamily="monospace"
+              fill="#F1F5F9"
+            >
+              {item.shortCode}
+            </text>
+            <text
+              x={25}
+              y={centerY + 13}
+              fontSize="8.5"
+              fontFamily="monospace"
+              fill={item.sourceLabel === "LIVE" ? "#10B981" : "#64748B"}
+            >
+              {item.sourceLabel}
+            </text>
+
+            {/* Full axis track */}
+            <rect
+              x={trackX}
+              y={centerY - 3}
+              width={trackW}
+              height={6}
+              rx={3}
+              fill="#1B2335"
+            />
+
+            {/* p50 -> p99 tail ribbon */}
+            <rect
+              x={x50}
+              y={centerY - 3.5}
+              width={spanW}
+              height={7}
+              rx={3.5}
+              fill="url(#pct-tail-grad)"
+            />
+
+            {/* p50 circle */}
+            <circle cx={x50} cy={centerY} r={6} fill="#0B0F19" />
+            <circle cx={x50} cy={centerY} r={4.2} fill="#00F0FF" />
+
+            {/* p95 diamond */}
+            <polygon
+              points={`${x95},${centerY - 5.5} ${x95 + 5.5},${centerY} ${x95},${centerY + 5.5} ${x95 - 5.5},${centerY}`}
+              fill="#F59E0B"
+            />
+
+            {/* p99 cap */}
+            <rect
+              x={x99 - 2}
+              y={centerY - 8}
+              width={4}
+              height={16}
+              rx={2}
+              fill="#EF4444"
+            />
+
+            {/* Right throughput mini-gauge */}
+            <text
+              x={width - 12}
+              y={centerY - 2}
+              textAnchor="end"
+              fontSize="10"
+              fontWeight="700"
+              fontFamily="monospace"
+              fill="#EC4899"
+            >
+              {item.throughputTps} t/s
+            </text>
+            <rect
+              x={width - 80}
+              y={centerY + 5}
+              width={68}
+              height={4.5}
+              rx={2.25}
+              fill="#1B2335"
+            />
+            <rect
+              x={width - 80}
+              y={centerY + 5}
+              width={tpsW}
+              height={4.5}
+              rx={2.25}
+              fill="#EC4899"
+            />
           </g>
         );
       })}

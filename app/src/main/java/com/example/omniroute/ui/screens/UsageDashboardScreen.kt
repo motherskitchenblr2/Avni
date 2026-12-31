@@ -68,6 +68,7 @@ fun UsageDashboardScreen(
 ) {
     val snapshot by viewModel.apiUsageSnapshot.collectAsState()
     val telemetryLogs by viewModel.dashboardTelemetryLogs.collectAsState()
+    val providers by viewModel.providers.collectAsState()
     val selectedTelemetry by viewModel.selectedTelemetry.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
     val accentTheme by viewModel.accentTheme.collectAsState()
@@ -238,6 +239,14 @@ fun UsageDashboardScreen(
             item {
                 ProviderLatencyThroughputCard(
                     metrics = snapshot.providerPerformance
+                )
+            }
+
+            // 3b-ii. API Gateway Throughput & Latency Percentile Breakdown (p50/p95/p99)
+            item {
+                GatewayPercentileThroughputCard(
+                    providers = providers,
+                    telemetryLogs = telemetryLogs
                 )
             }
 

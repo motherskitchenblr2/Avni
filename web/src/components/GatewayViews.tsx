@@ -16,8 +16,10 @@ import {
   KeyRound,
   Plus,
   RefreshCw,
+  RotateCw,
   Search,
   Send,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
@@ -39,6 +41,15 @@ import {
   buildSecurityAuditPdfBlob,
   getSecurityAuditPdfFilename,
 } from "../lib/securityAuditPdf";
+import {
+  computeKeyRotationStatus,
+  readKeyRotationSchedules,
+  ROTATION_INTERVAL_OPTIONS,
+  sanitizeMaskedHint,
+  saveKeyRotationSchedules,
+  type KeyRotationSchedule,
+  type RotationIntervalDays,
+} from "../lib/keyRotation";
 import {
   COMBO_STRATEGIES,
   FREE_TIER_POOLS,
@@ -477,11 +488,99 @@ export function ProvidersView({
       providers.map((p) => [p.providerId, seedWebLatencyHistory(p.providerId, p.latencyMs, p.circuitState)])
     )
   );
+  const [rotationSchedules, setRotationSchedules] = useState<Record<string, KeyRotationSchedule>>(
+    () => readKeyRotationSchedules()
+  );
+
+  function updateRotationSchedule(
+    provider: ProviderConfig,
+    patch: Partial<Pick<KeyRotationSchedule, "enabled" | "intervalDays" | "lastRotatedAtMs">>
+  ) {
+    const safeHint = sanitizeMaskedHint(
+      provider.keyMask || (provider.configured ? "Configured" : "Not configured")
+    );
+    setRotationSchedules((prev) => {
+      const existing = prev[provider.providerId];
+      const now = Date.now();
+      const nextEntry: KeyRotationSchedule = {
+        providerId: provider.providerId,
+        enabled: patch.enabled ?? existing?.enabled ?? true,
+        intervalDays: patch.intervalDays ?? existing?.intervalDays ?? 90,
+        lastRotatedAtMs:
+          patch.lastRotatedAtMs ?? (existing?.lastRotatedAtMs && existing.lastRotatedAtMs > 0 ? existing.lastRotatedAtMs : now),
+        maskedHint: safeHint,
+      };
+      const updated = { ...prev, [provider.providerId]: nextEntry };
+      saveKeyRotationSchedules(updated);
+      return updated;
+    });
+  }
+
+  const [tokenCheckResults, setTokenCheckResults] = useState<
+    Record<
+      string,
+      {
+        status: "VERIFIED" | "HIGH_LATENCY" | "CIRCUIT_OPEN" | "NO_MASK";
+        latencyMs: number;
+        maskedHint: string;
+        checkedAt: string;
+      }
+    >
+  >({});
+  const [isVerifyingTokens, setIsVerifyingTokens] = useState(false);
+  const [tokenVerifyProgress, setTokenVerifyProgress] = useState<string | null>(null);
+  const [lastTokenVerifyAt, setLastTokenVerifyAt] = useState<string>("Not run");
+
   const providersRef = useRef(providers);
   const onPingRef = useRef(onPing);
   const isPingingRef = useRef(false);
   providersRef.current = providers;
   onPingRef.current = onPing;
+
+  async function runAutomatedTokenVerification() {
+    if (isVerifyingTokens) return;
+    setIsVerifyingTokens(true);
+    const all = providersRef.current;
+    const configured = all.filter((p) => p.configured);
+    const targets = configured.length > 0 ? configured : all;
+
+    for (let i = 0; i < targets.length; i += 1) {
+      const target = targets[i];
+      const safeHint = sanitizeMaskedHint(
+        target.keyMask || (target.configured ? "Configured" : "Not configured")
+      );
+      setTokenVerifyProgress(`Checking ${i + 1}/${targets.length}: ${target.name} (${safeHint})`);
+      onPingRef.current(target.providerId);
+      await new Promise((r) => window.setTimeout(r, 150));
+      const refreshed =
+        providersRef.current.find((item) => item.providerId === target.providerId) ?? target;
+      const hasValidMask =
+        refreshed.configured &&
+        Boolean(refreshed.keyMask) &&
+        (refreshed.keyMask.includes("•") || refreshed.keyMask.includes("*"));
+      const status =
+        refreshed.circuitState === "OPEN"
+          ? "CIRCUIT_OPEN"
+          : !hasValidMask
+            ? "NO_MASK"
+            : refreshed.latencyMs > 300
+              ? "HIGH_LATENCY"
+              : "VERIFIED";
+      setTokenCheckResults((prev) => ({
+        ...prev,
+        [target.providerId]: {
+          status,
+          latencyMs: refreshed.latencyMs,
+          maskedHint: safeHint,
+          checkedAt: new Date().toLocaleTimeString([], { hour12: false }),
+        },
+      }));
+    }
+
+    setLastTokenVerifyAt(new Date().toLocaleTimeString([], { hour12: false }));
+    setTokenVerifyProgress(null);
+    setIsVerifyingTokens(false);
+  }
 
   function triggerPingAll() {
     if (isPingingRef.current) return;
@@ -675,6 +774,62 @@ export function ProvidersView({
         </div>
       </div>
 
+      {/* Automated Gateway Token Connectivity Verification (masked hints only) */}
+      {(() => {
+        const resultValues = Object.values(tokenCheckResults);
+        const okCount = resultValues.filter((r) => r.status === "VERIFIED").length;
+        const alertCount = resultValues.filter(
+          (r) => r.status === "HIGH_LATENCY" || r.status === "CIRCUIT_OPEN"
+        ).length;
+        const noMaskCount = resultValues.filter((r) => r.status === "NO_MASK").length;
+        const borderClass = isVerifyingTokens
+          ? "border-[#A855F7]/60"
+          : alertCount > 0
+            ? "border-[#F59E0B]/45"
+            : okCount > 0
+              ? "border-[#10B981]/40"
+              : "border-[#243047]";
+        return (
+          <div
+            className={`rounded-2xl bg-[#0E1320] border ${borderClass} p-4 flex flex-wrap items-center justify-between gap-3 transition-colors duration-200`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ShieldCheck
+                className={`w-4 h-4 shrink-0 ${
+                  isVerifyingTokens
+                    ? "text-[#A855F7] animate-pulse"
+                    : alertCount > 0
+                      ? "text-[#F59E0B]"
+                      : "text-[#10B981]"
+                }`}
+              />
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[#F1F5F9]">
+                  {isVerifyingTokens
+                    ? "Verifying Gateway Tokens..."
+                    : "Token Connectivity Check"}
+                </div>
+                <div className="text-[11px] font-mono text-[#64748B] truncate">
+                  {tokenVerifyProgress ??
+                    (resultValues.length === 0
+                      ? `${providers.filter((p) => p.configured).length || providers.length} endpoints ready · masked hints only (raw secrets never exposed)`
+                      : `${okCount} ok · ${alertCount} alert · ${noMaskCount} no mask · Last ${lastTokenVerifyAt}`)}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void runAutomatedTokenVerification()}
+              disabled={isVerifyingTokens}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-[#A855F7]/55 bg-[#A855F7]/15 hover:bg-[#A855F7]/25 disabled:opacity-45 text-[#A855F7] text-xs font-bold transition cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isVerifyingTokens ? "animate-spin" : ""}`} />
+              {isVerifyingTokens ? "Checking..." : "Verify Tokens"}
+            </button>
+          </div>
+        );
+      })()}
+
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -730,8 +885,34 @@ export function ProvidersView({
 
               <p className="text-xs text-[#94A3B8] mt-2">{p.description}</p>
 
-              <div className="flex items-center justify-between mt-3 text-xs font-mono">
-                <span className="text-[#10B981] font-bold">{p.latencyMs} ms</span>
+              <div className="flex items-center justify-between mt-3 text-xs font-mono gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <span className="text-[#10B981] font-bold">{p.latencyMs} ms</span>
+                  {tokenCheckResults[p.providerId] && (() => {
+                    const check = tokenCheckResults[p.providerId];
+                    const cls =
+                      check.status === "VERIFIED"
+                        ? "bg-[#10B981]/15 border-[#10B981]/40 text-[#10B981]"
+                        : check.status === "HIGH_LATENCY"
+                          ? "bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#F59E0B]"
+                          : check.status === "CIRCUIT_OPEN"
+                            ? "bg-[#EF4444]/15 border-[#EF4444]/40 text-[#EF4444]"
+                            : "bg-[#1B2335] border-[#334155] text-[#94A3B8]";
+                    const label =
+                      check.status === "VERIFIED"
+                        ? `TOKEN OK · ${check.latencyMs}ms`
+                        : check.status === "HIGH_LATENCY"
+                          ? `SLOW · ${check.latencyMs}ms`
+                          : check.status === "CIRCUIT_OPEN"
+                            ? "CIRCUIT OPEN"
+                            : "NO MASK";
+                    return (
+                      <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${cls}`}>
+                        {label}
+                      </span>
+                    );
+                  })()}
+                </div>
                 <span className="px-2 py-0.5 rounded bg-[#1B2335] text-[#CBD5E1]">
                   {p.freeTokensQuota}
                 </span>
@@ -769,6 +950,118 @@ export function ProvidersView({
                 <span className="text-[#64748B]">·</span>
                 <span className="text-[#F59E0B] font-semibold">Failover @ {p.burstThresholdPercent}%</span>
               </div>
+
+              {/* Automated API Key Rotation Schedule (local metadata + masked hint only) */}
+              {(() => {
+                const sched = rotationSchedules[p.providerId];
+                const rotStatus = computeKeyRotationStatus(sched);
+                const enabled = Boolean(sched?.enabled);
+                const interval = sched?.intervalDays ?? 90;
+                const hintLabel = sanitizeMaskedHint(
+                  sched?.maskedHint && sched.maskedHint !== "No key mask"
+                    ? sched.maskedHint
+                    : p.keyMask || (p.configured ? "Configured" : "Not configured")
+                );
+                const lastRotatedLabel =
+                  sched && sched.lastRotatedAtMs > 0
+                    ? new Date(sched.lastRotatedAtMs).toLocaleDateString()
+                    : "Never recorded";
+                const borderColor = rotStatus.isDue
+                  ? "border-[#EF4444]/55"
+                  : rotStatus.isDueSoon
+                    ? "border-[#F59E0B]/50"
+                    : enabled
+                      ? "border-[#10B981]/30"
+                      : "border-[#243047]/70";
+                const accentText = rotStatus.isDue
+                  ? "text-[#EF4444]"
+                  : rotStatus.isDueSoon
+                    ? "text-[#F59E0B]"
+                    : enabled
+                      ? "text-[#10B981]"
+                      : "text-[#64748B]";
+
+                return (
+                  <div className={`mt-2.5 rounded-xl bg-[#0E1320] border ${borderColor} p-3 space-y-2`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <RotateCw className={`w-3.5 h-3.5 shrink-0 ${accentText}`} />
+                          <span className="text-[11px] font-bold text-[#F1F5F9]">Key Rotation</span>
+                          {rotStatus.badgeLabel && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold tracking-wide ${
+                                rotStatus.isDue
+                                  ? "bg-[#EF4444]/20 text-[#EF4444]"
+                                  : "bg-[#F59E0B]/20 text-[#F59E0B]"
+                              }`}
+                            >
+                              {rotStatus.badgeLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className={`text-[10px] font-mono mt-0.5 truncate ${accentText}`}>
+                          {rotStatus.countdownLabel} · {hintLabel}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => updateRotationSchedule(p, { enabled: !enabled })}
+                        aria-pressed={enabled}
+                        className={`px-2.5 py-1 rounded-lg border text-[10px] font-bold transition cursor-pointer shrink-0 ${
+                          enabled
+                            ? "bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]"
+                            : "bg-[#131927] border-[#243047] text-[#94A3B8]"
+                        }`}
+                      >
+                        {enabled ? "ON" : "OFF"}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1">
+                        {ROTATION_INTERVAL_OPTIONS.map((days: RotationIntervalDays) => {
+                          const selected = enabled && interval === days;
+                          return (
+                            <button
+                              key={days}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() =>
+                                updateRotationSchedule(p, { enabled: true, intervalDays: days })
+                              }
+                              className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold transition cursor-pointer ${
+                                selected
+                                  ? "bg-[#00F0FF]/20 border-[#00F0FF]/60 text-[#00F0FF]"
+                                  : "bg-[#131927] border-[#243047] text-[#94A3B8] hover:text-[#F1F5F9]"
+                              }`}
+                            >
+                              {days}d
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateRotationSchedule(p, {
+                            enabled: true,
+                            lastRotatedAtMs: Date.now(),
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#10B981]/50 bg-[#10B981]/10 hover:bg-[#10B981]/20 text-[#10B981] text-[10px] font-bold transition cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        Mark Rotated
+                      </button>
+                    </div>
+
+                    <div className="text-[9px] font-mono text-[#64748B]">
+                      Last rotated: {lastRotatedLabel} · local metadata only (no raw secrets)
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="pt-3 border-t border-[#243047] flex flex-wrap items-center justify-between gap-2">
@@ -1337,16 +1630,34 @@ export function PlaygroundView({
   );
 }
 
-type InspectorAuditScope = "ALL" | "FAILOVER" | "ERRORS" | "HIGH_LATENCY" | "CIRCUIT_OPEN";
+type InspectorAuditScope =
+  | "ALL"
+  | "SECURITY_AUDIT"
+  | "FAILOVER"
+  | "ERRORS"
+  | "HIGH_LATENCY"
+  | "CIRCUIT_OPEN";
 type InspectorStatusTab = "ALL" | "OK_200" | "RATE_429" | "ERRORS";
 
 const INSPECTOR_AUDIT_FILTERS: { id: InspectorAuditScope; label: string; slug: string }[] = [
   { id: "ALL", label: "All Logs", slug: "all" },
+  { id: "SECURITY_AUDIT", label: "Security Audit", slug: "security-audit" },
   { id: "FAILOVER", label: "Failovers", slug: "failovers" },
   { id: "ERRORS", label: "4xx/5xx", slug: "errors" },
   { id: "HIGH_LATENCY", label: ">300ms", slug: "high-latency" },
   { id: "CIRCUIT_OPEN", label: "Circuit Open", slug: "circuit-open" },
 ];
+
+function isSecurityAuditEvent(log: TelemetryEntry): boolean {
+  return (
+    log.statusCode === 401 ||
+    log.statusCode === 403 ||
+    log.statusCode === 429 ||
+    log.circuitBreaker === "OPEN" ||
+    log.fallbackTriggered ||
+    computeTelemetryAnomalyFlag(log) !== "NOMINAL"
+  );
+}
 
 const INSPECTOR_STATUS_TABS: {
   id: InspectorStatusTab;
@@ -1395,9 +1706,13 @@ function matchesInspectorStatusTab(log: TelemetryEntry, tab: InspectorStatusTab)
 export function InspectorView({
   logs,
   onDeleteLog,
+  onCountLogsOlderThan,
+  onPruneLogsOlderThan,
 }: {
   logs: TelemetryEntry[];
   onDeleteLog: (id: string) => void;
+  onCountLogsOlderThan?: (days: number) => Promise<number>;
+  onPruneLogsOlderThan?: (days: number) => Promise<number>;
 }) {
   const [auditScope, setAuditScope] = useState<InspectorAuditScope>("ALL");
   const [statusTab, setStatusTab] = useState<InspectorStatusTab>("ALL");
@@ -1405,19 +1720,74 @@ export function InspectorView({
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [retentionDays, setRetentionDays] = useState<7 | 30 | 90>(30);
+  const [pruneModalOpen, setPruneModalOpen] = useState(false);
+  const [countingPrune, setCountingPrune] = useState(false);
+  const [pruningLogs, setPruningLogs] = useState(false);
+  const [prunePreviewCount, setPrunePreviewCount] = useState(0);
+  const [pruneLocalCount, setPruneLocalCount] = useState(0);
+  const [pruneError, setPruneError] = useState<string | null>(null);
+
+  async function openPrunePreview(days: 7 | 30 | 90) {
+    setRetentionDays(days);
+    const cutoffMs = Date.now() - days * 86_400_000;
+    const localCount = logs.filter((l) => l.createdAtMs < cutoffMs).length;
+    setPruneLocalCount(localCount);
+    setPrunePreviewCount(localCount);
+    setPruneError(null);
+    setCountingPrune(true);
+    setPruneModalOpen(true);
+    try {
+      if (onCountLogsOlderThan) {
+        const cloudCount = await onCountLogsOlderThan(days);
+        setPrunePreviewCount(Math.max(localCount, cloudCount));
+      }
+    } catch (err) {
+      setPruneError(
+        err instanceof Error
+          ? `Showing local estimate (${err.message}).`
+          : "Showing local estimate (cloud count unavailable)."
+      );
+    } finally {
+      setCountingPrune(false);
+    }
+  }
+
+  async function confirmPruneLogs() {
+    if (!onPruneLogsOlderThan || pruningLogs) return;
+    setPruningLogs(true);
+    setPruneError(null);
+    try {
+      const deleted = await onPruneLogsOlderThan(retentionDays);
+      setSelectedIds([]);
+      setPruneModalOpen(false);
+      setExportNotice(
+        `Pruned ${deleted} telemetry log${deleted === 1 ? "" : "s"} older than ${retentionDays} days.`
+      );
+      window.setTimeout(() => setExportNotice(null), 4000);
+    } catch (err) {
+      setPruneError(
+        err instanceof Error ? `Cleanup failed: ${err.message}` : "Retention cleanup failed."
+      );
+    } finally {
+      setPruningLogs(false);
+    }
+  }
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const scopeAndSearchLogs = logs.filter((log) => {
     const matchesScope =
-      auditScope === "FAILOVER"
-        ? log.fallbackTriggered || log.statusCode === 429
-        : auditScope === "ERRORS"
-          ? log.statusCode >= 400
-          : auditScope === "HIGH_LATENCY"
-            ? log.latencyMs > 300
-            : auditScope === "CIRCUIT_OPEN"
-              ? log.circuitBreaker === "OPEN"
-              : true;
+      auditScope === "SECURITY_AUDIT"
+        ? isSecurityAuditEvent(log)
+        : auditScope === "FAILOVER"
+          ? log.fallbackTriggered || log.statusCode === 429
+          : auditScope === "ERRORS"
+            ? log.statusCode >= 400
+            : auditScope === "HIGH_LATENCY"
+              ? log.latencyMs > 300
+              : auditScope === "CIRCUIT_OPEN"
+                ? log.circuitBreaker === "OPEN"
+                : true;
     const matchesQuery =
       !normalizedQuery ||
       String(log.statusCode).includes(normalizedQuery) ||
@@ -1475,6 +1845,25 @@ export function InspectorView({
     window.setTimeout(() => setExportNotice(null), 3200);
   }
 
+  const complianceExportLogs = logs.filter(
+    (log) =>
+      isSecurityAuditEvent(log) &&
+      (!normalizedQuery ||
+        String(log.statusCode).includes(normalizedQuery) ||
+        log.provider.toLowerCase().includes(normalizedQuery))
+  );
+
+  function handleExportComplianceCsv() {
+    if (complianceExportLogs.length === 0) return;
+    const csv = buildRawTelemetryBatchCsv(complianceExportLogs);
+    triggerDownload(
+      csv,
+      "text/csv;charset=utf-8;",
+      getRawTelemetryBatchCsvFilename("compliance-audit"),
+      `Compliance CSV exported (${complianceExportLogs.length} filtered security events)`
+    );
+  }
+
   function handleExportBatchCsv() {
     if (targetLogs.length === 0) return;
     const csv = buildRawTelemetryBatchCsv(targetLogs);
@@ -1512,10 +1901,21 @@ export function InspectorView({
             Live Firestore request logs with batch CSV/JSON security audit exports
           </p>
         </div>
-        <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#10B981]/15 text-[#10B981] text-xs font-bold">
-          <Activity className="w-3.5 h-3.5" />
-          {logs.length} Events
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportComplianceCsv}
+            disabled={complianceExportLogs.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#F59E0B]/55 bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 disabled:opacity-40 text-[#F59E0B] text-xs font-bold transition cursor-pointer"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            Compliance CSV ({complianceExportLogs.length})
+          </button>
+          <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#10B981]/15 text-[#10B981] text-xs font-bold">
+            <Activity className="w-3.5 h-3.5" />
+            {logs.length} Events
+          </span>
+        </div>
       </div>
 
       {/* CSV / JSON Batch Export & Security Audit Toolbar */}
@@ -1595,17 +1995,23 @@ export function InspectorView({
           <div className="flex flex-wrap gap-1.5">
             {INSPECTOR_AUDIT_FILTERS.map((f) => {
               const selected = auditScope === f.id;
+              const isCompliance = f.id === "SECURITY_AUDIT";
               return (
                 <button
                   key={f.id}
                   type="button"
                   onClick={() => setAuditScope(f.id)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
                     selected
-                      ? "bg-[#00F0FF]/20 border-[#00F0FF]/60 text-[#00F0FF]"
-                      : "bg-[#131927] border-[#243047] text-[#94A3B8] hover:text-[#F1F5F9]"
+                      ? isCompliance
+                        ? "bg-[#F59E0B]/20 border-[#F59E0B]/70 text-[#F59E0B]"
+                        : "bg-[#00F0FF]/20 border-[#00F0FF]/60 text-[#00F0FF]"
+                      : isCompliance
+                        ? "bg-[#131927] border-[#F59E0B]/35 text-[#FDE68A] hover:text-[#F59E0B]"
+                        : "bg-[#131927] border-[#243047] text-[#94A3B8] hover:text-[#F1F5F9]"
                   }`}
                 >
+                  {isCompliance && <ShieldAlert className="w-3 h-3" />}
                   {f.label}
                 </button>
               );
@@ -1635,6 +2041,19 @@ export function InspectorView({
           )}
         </div>
 
+        {auditScope === "SECURITY_AUDIT" && (
+          <div className="rounded-xl bg-[#F59E0B]/10 border border-[#F59E0B]/40 px-3 py-2 flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#F59E0B]">
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              Compliance subset · 401/403:{" "}
+              {targetLogs.filter((l) => l.statusCode === 401 || l.statusCode === 403).length} · 429:{" "}
+              {targetLogs.filter((l) => l.statusCode === 429).length} · Trips:{" "}
+              {targetLogs.filter((l) => l.circuitBreaker === "OPEN").length} · Failovers:{" "}
+              {targetLogs.filter((l) => l.fallbackTriggered).length}
+            </span>
+          </div>
+        )}
+
         {exportNotice && (
           <div className="rounded-xl bg-[#10B981]/15 border border-[#10B981]/40 px-3 py-2 flex items-center gap-2 text-xs text-[#10B981] font-medium">
             <Check className="w-3.5 h-3.5 shrink-0" />
@@ -1642,6 +2061,137 @@ export function InspectorView({
           </div>
         )}
       </div>
+
+      {/* Log Retention Cleanup Utility (7 / 30 / 90 days) */}
+      <div className="rounded-2xl bg-[#0E1320] border border-[#243047] p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="h-9 w-9 rounded-xl bg-[#F97316]/15 flex items-center justify-center shrink-0">
+            <Trash2 className="w-4 h-4 text-[#F97316]" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-bold text-[#F1F5F9]">Log Retention Cleanup</div>
+            <div className="text-[11px] text-[#64748B]">
+              Prune raw telemetry logs older than {retentionDays} days (local state + Firestore)
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="inline-flex rounded-xl bg-[#131927] border border-[#243047] p-1 text-xs">
+            {([7, 30, 90] as const).map((days) => {
+              const selected = retentionDays === days;
+              return (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => setRetentionDays(days)}
+                  aria-pressed={selected}
+                  className={`px-2.5 py-1 rounded-lg font-mono text-[11px] font-bold transition cursor-pointer ${
+                    selected
+                      ? "bg-[#F97316]/20 text-[#F97316] border border-[#F97316]/50"
+                      : "text-[#94A3B8] hover:text-[#F1F5F9] border border-transparent"
+                  }`}
+                >
+                  &gt;{days}d
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => void openPrunePreview(retentionDays)}
+            disabled={pruningLogs || !onPruneLogsOlderThan}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#F97316]/55 bg-[#F97316]/15 hover:bg-[#F97316]/25 disabled:opacity-45 text-[#F97316] text-xs font-bold transition cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Preview &amp; Prune
+          </button>
+        </div>
+      </div>
+
+      {pruneModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="retention-prune-title"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#131927] border border-[#243047] p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="h-10 w-10 rounded-xl bg-[#EF4444]/15 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5 text-[#EF4444]" />
+              </div>
+              <div>
+                <h3
+                  id="retention-prune-title"
+                  className="text-base font-bold text-[#F1F5F9]"
+                >
+                  Prune Logs Older Than {retentionDays} Days
+                </h3>
+                <p className="text-xs text-[#94A3B8] mt-0.5">
+                  Confirmation required before permanently deleting raw telemetry logs.
+                </p>
+              </div>
+            </div>
+
+            {countingPrune ? (
+              <div className="rounded-xl bg-[#0E1320] border border-[#243047] px-4 py-3 text-xs font-mono text-[#00F0FF]">
+                Checking local state and Firestore records...
+              </div>
+            ) : (
+              <div
+                className={`rounded-xl bg-[#0E1320] border px-4 py-3 space-y-1 ${
+                  prunePreviewCount > 0 ? "border-[#EF4444]/45" : "border-[#243047]"
+                }`}
+              >
+                <div
+                  className={`text-sm font-bold font-mono ${
+                    prunePreviewCount > 0 ? "text-[#EF4444]" : "text-[#10B981]"
+                  }`}
+                >
+                  {prunePreviewCount} log{prunePreviewCount === 1 ? "" : "s"} will be pruned
+                </div>
+                <div className="text-[11px] text-[#64748B]">
+                  {prunePreviewCount === pruneLocalCount
+                    ? "Matches all loaded and Firestore-synced records."
+                    : `${pruneLocalCount} loaded locally · ${prunePreviewCount - pruneLocalCount} archived in Firestore.`}
+                </div>
+              </div>
+            )}
+
+            {pruneError && (
+              <div className="rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 px-3 py-2 text-xs text-[#F59E0B]">
+                {pruneError}
+              </div>
+            )}
+
+            <p className="text-xs text-[#94A3B8]">
+              {prunePreviewCount > 0
+                ? "Deleted logs cannot be restored. Recent records inside the retention window will remain intact."
+                : `No raw telemetry logs are older than ${retentionDays} days.`}
+            </p>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={pruningLogs}
+                onClick={() => setPruneModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-[#243047] text-xs font-semibold text-[#CBD5E1] hover:bg-[#1B2335] disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={countingPrune || pruningLogs || prunePreviewCount === 0}
+                onClick={() => void confirmPruneLogs()}
+                className="px-4 py-2 rounded-xl bg-[#EF4444] hover:bg-[#DC2626] disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+              >
+                {pruningLogs ? "Pruning..." : `Delete ${prunePreviewCount} Log${prunePreviewCount === 1 ? "" : "s"}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Quick Status Filter Tabs directly above the telemetry log stream */}
       <div

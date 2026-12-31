@@ -296,6 +296,153 @@ function buildProviderPerformanceMetrics(
   });
 }
 
+export interface ProviderPercentileMetric {
+  providerId: string;
+  providerName: string;
+  shortCode: string;
+  circuitState: ProviderConfig["circuitState"];
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  throughputTps: number;
+  sampleCount: number;
+  sourceLabel: "LIVE" | "BLENDED" | "EST";
+}
+
+function computeInterpolatedPercentile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  const frac = pos - lo;
+  return Math.round(sorted[lo] + (sorted[hi] - sorted[lo]) * frac);
+}
+
+export function buildProviderPercentileMetrics(
+  logs: TelemetryEntry[],
+  providers: ProviderConfig[]
+): ProviderPercentileMetric[] {
+  const configured = providers.filter((p) => p.configured);
+  const activeProviders = configured.length > 0 ? configured : providers;
+
+  const baselineTps: Record<string, number> = {
+    groq: 386,
+    gemini: 174,
+    mistral: 136,
+    openrouter: 118,
+    deepseek: 96,
+    ollama: 82,
+  };
+  const shortCodes: Record<string, string> = {
+    groq: "GRQ",
+    gemini: "GEM",
+    mistral: "MIS",
+    openrouter: "OPR",
+    deepseek: "DSK",
+    ollama: "OLL",
+  };
+
+  return activeProviders.map((provider) => {
+    const idLower = provider.providerId.toLowerCase();
+    const firstWord = (provider.name.split(" ")[0] ?? idLower).toLowerCase();
+    const matchingLogs = logs.filter(
+      (l) =>
+        l.provider.toLowerCase().includes(idLower) ||
+        l.provider.toLowerCase().includes(firstWord)
+    );
+    const sortedLat = matchingLogs
+      .map((l) => Math.max(15, l.latencyMs))
+      .sort((a, b) => a - b);
+    const baseLat = Math.max(20, provider.latencyMs);
+
+    let hash = 0;
+    for (let i = 0; i < provider.providerId.length; i += 1) {
+      hash = (hash * 31 + provider.providerId.charCodeAt(i)) | 0;
+    }
+    const jitterPct = (Math.abs(hash) % 9) * 0.015;
+
+    let p50Ms = baseLat;
+    let p95Ms = baseLat;
+    let p99Ms = baseLat;
+    let sourceLabel: ProviderPercentileMetric["sourceLabel"] = "EST";
+
+    if (sortedLat.length >= 5) {
+      p50Ms = computeInterpolatedPercentile(sortedLat, 0.5);
+      p95Ms = Math.max(p50Ms, computeInterpolatedPercentile(sortedLat, 0.95));
+      p99Ms = Math.max(p95Ms, computeInterpolatedPercentile(sortedLat, 0.99));
+      sourceLabel = "LIVE";
+    } else if (sortedLat.length > 0) {
+      p50Ms = computeInterpolatedPercentile(sortedLat, 0.5);
+      const lMax = sortedLat[sortedLat.length - 1];
+      const m95 =
+        provider.circuitState === "OPEN"
+          ? 2.1
+          : provider.circuitState === "HALF_OPEN"
+            ? 1.88
+            : 1.54 + jitterPct;
+      const m99 =
+        provider.circuitState === "OPEN"
+          ? 2.75
+          : provider.circuitState === "HALF_OPEN"
+            ? 2.6
+            : 2.08 + jitterPct * 1.4;
+      p95Ms = Math.max(lMax, Math.round(p50Ms * m95));
+      p99Ms = Math.max(p95Ms + 12, Math.round(p50Ms * m99));
+      sourceLabel = "BLENDED";
+    } else {
+      const m95 =
+        provider.circuitState === "OPEN"
+          ? 2.15
+          : provider.circuitState === "HALF_OPEN"
+            ? 1.92
+            : 1.52 + jitterPct;
+      const m99 =
+        provider.circuitState === "OPEN"
+          ? 2.8
+          : provider.circuitState === "HALF_OPEN"
+            ? 2.68
+            : 2.04 + jitterPct * 1.5;
+      p95Ms =
+        provider.circuitState === "OPEN"
+          ? Math.max(680, Math.round(baseLat * m95))
+          : Math.round(baseLat * m95);
+      p99Ms =
+        provider.circuitState === "OPEN"
+          ? Math.max(960, Math.round(baseLat * m99))
+          : Math.max(p95Ms + 18, Math.round(baseLat * m99));
+      sourceLabel = "EST";
+    }
+
+    const baseTps = baselineTps[idLower] ?? 120;
+    const throughputTps =
+      matchingLogs.length > 0
+        ? Math.round(
+            (matchingLogs.reduce((acc, l) => {
+              const durationSec = Math.max(0.04, l.latencyMs / 1000);
+              return acc + Math.max(20, Math.min(520, l.completionTokens / durationSec));
+            }, 0) /
+              matchingLogs.length) *
+              0.65 +
+              baseTps * 0.35
+          )
+        : baseTps;
+
+    return {
+      providerId: provider.providerId,
+      providerName: provider.name,
+      shortCode: shortCodes[idLower] ?? provider.name.slice(0, 3).toUpperCase(),
+      circuitState: provider.circuitState,
+      p50Ms,
+      p95Ms,
+      p99Ms,
+      throughputTps,
+      sampleCount: sortedLat.length,
+      sourceLabel,
+    };
+  });
+}
+
 function escapeCsvCell(value: string | number | boolean | null | undefined): string {
   const raw = value === null || value === undefined ? "" : String(value);
   if (raw.includes(",") || raw.includes('"') || raw.includes("\n") || raw.includes("\r")) {

@@ -37,10 +37,20 @@ import kotlinx.coroutines.withContext
 
 private enum class InspectorAuditFilter(val label: String, val slug: String) {
     ALL("All", "all"),
+    SECURITY_AUDIT("Security Audit", "security-audit"),
     FAILOVER("Failovers", "failovers"),
     ERRORS("4xx/5xx", "errors"),
     HIGH_LATENCY(">300ms", "high-latency"),
     CIRCUIT_OPEN("Circuit Open", "circuit-open")
+}
+
+private fun TelemetryLog.isSecurityAuditEvent(viewModel: OmniRouteViewModel): Boolean {
+    return statusCode == 401 ||
+        statusCode == 403 ||
+        statusCode == 429 ||
+        circuitBreaker == CircuitState.OPEN ||
+        fallbackTriggered ||
+        viewModel.computeTelemetryAnomalyFlag(this) != "NOMINAL"
 }
 
 private enum class InspectorStatusTab(val label: String, val slug: String) {
@@ -76,11 +86,41 @@ fun TrafficScreen(
     var batchSelectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
+    val isPruningLogs by viewModel.isPruningLogs.collectAsState()
+    var retentionDays by remember { mutableIntStateOf(30) }
+    var showPruneDialog by remember { mutableStateOf(false) }
+    var isCountingPrune by remember { mutableStateOf(false) }
+    var prunePreviewCount by remember { mutableIntStateOf(0) }
+    var pruneLocalPreviewCount by remember { mutableIntStateOf(0) }
+    var pruneCountError by remember { mutableStateOf<String?>(null) }
+
+    fun openRetentionPreview(days: Int) {
+        retentionDays = days
+        val cutoffMs = System.currentTimeMillis() - days * 86_400_000L
+        pruneLocalPreviewCount = logs.count { it.timestampMs < cutoffMs }
+        prunePreviewCount = pruneLocalPreviewCount
+        pruneCountError = null
+        isCountingPrune = true
+        showPruneDialog = true
+        scope.launch {
+            viewModel.countLogsOlderThanDays(days)
+                .onSuccess { count ->
+                    prunePreviewCount = count
+                    pruneCountError = null
+                }
+                .onFailure { err ->
+                    pruneCountError = "Showing local estimate (${err.localizedMessage ?: "cloud check unavailable"})."
+                }
+            isCountingPrune = false
+        }
+    }
+
     val scopeAndSearchLogs = remember(logs, activeFilter, searchQuery) {
         val trimmedQuery = searchQuery.trim()
         logs.filter { log ->
             val matchesScope = when (activeFilter) {
                 InspectorAuditFilter.ALL -> true
+                InspectorAuditFilter.SECURITY_AUDIT -> log.isSecurityAuditEvent(viewModel)
                 InspectorAuditFilter.FAILOVER -> log.fallbackTriggered || log.statusCode == 429
                 InspectorAuditFilter.ERRORS -> log.statusCode >= 400
                 InspectorAuditFilter.HIGH_LATENCY -> log.latencyMs > 300
@@ -136,7 +176,19 @@ fun TrafficScreen(
         }
     }
 
+    val complianceExportLogs = remember(logs, searchQuery) {
+        val trimmedQuery = searchQuery.trim()
+        logs.filter { log ->
+            log.isSecurityAuditEvent(viewModel) && (
+                trimmedQuery.isEmpty() ||
+                    log.statusCode.toString().contains(trimmedQuery) ||
+                    log.provider.contains(trimmedQuery, ignoreCase = true)
+            )
+        }
+    }
+
     val pendingExportLogs by rememberUpdatedState(exportTargetLogs)
+    val pendingComplianceLogs by rememberUpdatedState(complianceExportLogs)
     val pendingScopeLabel by rememberUpdatedState(exportScopeLabel)
 
     val rawCsvExportLauncher = rememberLauncherForActivityResult(
@@ -196,10 +248,178 @@ fun TrafficScreen(
         }
     }
 
+    val complianceCsvExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            val batch = pendingComplianceLogs
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val csv = viewModel.buildRawTelemetryCsvContentForLogs(batch)
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(csv.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("Unable to open output stream for selected file")
+                    }
+                }
+                result.onSuccess {
+                    exportStatusIsError = false
+                    exportStatusMessage = "Compliance CSV exported: ${batch.size} filtered security events."
+                }.onFailure { err ->
+                    exportStatusIsError = true
+                    exportStatusMessage = "Compliance CSV export failed: ${err.localizedMessage ?: "unknown error"}"
+                }
+            }
+        }
+    }
+
     selectedLog?.let { log ->
         TelemetryDetailDialog(
             log = log,
             onDismiss = { viewModel.selectTelemetry(null) }
+        )
+    }
+
+    if (showPruneDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isPruningLogs) showPruneDialog = false },
+            containerColor = OmniSurface,
+            titleContentColor = OmniTextPrimary,
+            textContentColor = OmniTextSecondary,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.AutoDelete,
+                    contentDescription = null,
+                    tint = if (prunePreviewCount > 0) OmniRed else OmniTextMuted
+                )
+            },
+            title = {
+                Text(
+                    text = "Prune Logs Older Than $retentionDays Days",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (isCountingPrune) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = OmniCyan,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Checking local state & Firestore...",
+                                color = OmniTextSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    } else {
+                        Surface(
+                            color = OmniCardDeep,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (prunePreviewCount > 0) OmniRed.copy(alpha = 0.45f) else OmniBorder
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "$prunePreviewCount log${if (prunePreviewCount == 1) "" else "s"} will be deleted",
+                                    color = if (prunePreviewCount > 0) OmniRed else OmniGreen,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    text = if (prunePreviewCount == pruneLocalPreviewCount) {
+                                        "Includes all matching entries synced in Firestore."
+                                    } else {
+                                        "$pruneLocalPreviewCount loaded locally · ${prunePreviewCount - pruneLocalPreviewCount} archived in Firestore."
+                                    },
+                                    color = OmniTextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        if (pruneCountError != null) {
+                            Text(
+                                text = pruneCountError.orEmpty(),
+                                color = OmniYellow,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Text(
+                            text = if (prunePreviewCount > 0) {
+                                "This action permanently removes telemetry logs older than $retentionDays days from local state and Firestore. Recent logs are untouched."
+                            } else {
+                                "No raw telemetry logs are older than $retentionDays days. Nothing needs to be removed."
+                            },
+                            color = OmniTextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showPruneDialog = false },
+                    enabled = !isPruningLogs,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("retention_cancel_btn")
+                ) {
+                    Text("Cancel", color = OmniTextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.pruneLogsOlderThanDays(retentionDays) { result ->
+                            showPruneDialog = false
+                            selectedIds = emptySet()
+                            result.onSuccess { deleted ->
+                                exportStatusIsError = false
+                                exportStatusMessage = "Pruned $deleted telemetry log${if (deleted == 1) "" else "s"} older than $retentionDays days."
+                            }.onFailure { err ->
+                                exportStatusIsError = true
+                                exportStatusMessage = "Retention cleanup failed: ${err.localizedMessage ?: "unknown error"}"
+                            }
+                        }
+                    },
+                    enabled = !isCountingPrune && !isPruningLogs && prunePreviewCount > 0,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = OmniRed,
+                        contentColor = Color.White,
+                        disabledContainerColor = OmniSurfaceVariant,
+                        disabledContentColor = OmniTextMuted
+                    ),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("retention_confirm_delete_btn")
+                ) {
+                    if (isPruningLogs) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Pruning...")
+                    } else {
+                        Text("Delete $prunePreviewCount", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
         )
     }
 
@@ -373,9 +593,21 @@ fun TrafficScreen(
                 ) {
                     InspectorAuditFilter.entries.forEach { filter ->
                         val isSelected = activeFilter == filter
+                        val isCompliance = filter == InspectorAuditFilter.SECURITY_AUDIT
+                        val chipColor = if (isCompliance) OmniYellow else OmniCyan
                         FilterChip(
                             selected = isSelected,
                             onClick = { activeFilter = filter },
+                            leadingIcon = if (isCompliance) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = if (isSelected) OmniYellow else OmniTextSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            } else null,
                             label = {
                                 Text(
                                     filter.label,
@@ -384,21 +616,59 @@ fun TrafficScreen(
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = OmniCyan.copy(alpha = 0.22f),
-                                selectedLabelColor = OmniCyan,
+                                selectedContainerColor = chipColor.copy(alpha = 0.22f),
+                                selectedLabelColor = chipColor,
                                 containerColor = OmniSurface,
                                 labelColor = OmniTextSecondary
                             ),
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,
                                 selected = isSelected,
-                                borderColor = OmniBorder,
-                                selectedBorderColor = OmniCyan.copy(alpha = 0.65f)
+                                borderColor = if (isCompliance) OmniYellow.copy(alpha = 0.35f) else OmniBorder,
+                                selectedBorderColor = chipColor.copy(alpha = 0.7f)
                             ),
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("inspector_filter_${filter.slug}")
                         )
+                    }
+                }
+
+                if (activeFilter == InspectorAuditFilter.SECURITY_AUDIT) {
+                    val authDenials = exportTargetLogs.count { it.statusCode == 401 || it.statusCode == 403 }
+                    val rateLimits = exportTargetLogs.count { it.statusCode == 429 }
+                    val circuitTrips = exportTargetLogs.count { it.circuitBreaker == CircuitState.OPEN }
+                    val failovers = exportTargetLogs.count { it.fallbackTriggered }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        color = OmniYellow.copy(alpha = 0.1f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, OmniYellow.copy(alpha = 0.38f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("inspector_security_audit_summary")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = "Compliance audit scope active",
+                                tint = OmniYellow,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Compliance subset · 401/403: $authDenials · 429: $rateLimits · Trips: $circuitTrips · Failovers: $failovers",
+                                color = OmniYellow,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
 
@@ -512,6 +782,149 @@ fun TrafficScreen(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // One-Tap Compliance CSV Quick-Action Button
+                OutlinedButton(
+                    onClick = {
+                        complianceCsvExportLauncher.launch(
+                            viewModel.suggestedInspectorBatchCsvFilename("compliance-audit")
+                        )
+                    },
+                    enabled = complianceExportLogs.isNotEmpty(),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = OmniYellow,
+                        disabledContentColor = OmniTextMuted
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (complianceExportLogs.isNotEmpty()) OmniYellow.copy(alpha = 0.6f) else OmniBorder
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("inspector_quick_compliance_csv_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VerifiedUser,
+                        contentDescription = "Quick export filtered compliance logs to CSV",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Quick Export Compliance CSV (${complianceExportLogs.size})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Log Retention Cleanup Utility (7 / 30 / 90 days)
+        Surface(
+            color = OmniCardDeep,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, OmniBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("inspector_retention_cleanup_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoDelete,
+                            contentDescription = "Log Retention Cleanup",
+                            tint = OmniOrange,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Log Retention Cleanup",
+                                color = OmniTextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Prune logs older than $retentionDays days (local + Firestore)",
+                                color = OmniTextMuted,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = { openRetentionPreview(retentionDays) },
+                        enabled = !isPruningLogs,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = OmniOrange.copy(alpha = 0.16f),
+                            contentColor = OmniOrange
+                        ),
+                        border = BorderStroke(1.dp, OmniOrange.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("inspector_retention_prune_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Preview", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(7, 30, 90).forEach { days ->
+                        val selected = retentionDays == days
+                        Surface(
+                            color = if (selected) OmniOrange.copy(alpha = 0.2f) else OmniSurface,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) OmniOrange.copy(alpha = 0.7f) else OmniBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { retentionDays = days }
+                                .testTag("inspector_retention_${days}d_chip")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                Text(
+                                    text = "> $days days",
+                                    color = if (selected) OmniOrange else OmniTextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -1020,6 +1020,24 @@ class OmniRouteViewModel(
         repository.clearChat()
     }
 
+    private val _isPruningLogs = MutableStateFlow(false)
+    val isPruningLogs: StateFlow<Boolean> = _isPruningLogs.asStateFlow()
+
+    suspend fun countLogsOlderThanDays(days: Int): Result<Int> =
+        repository.countLogsOlderThanDays(days)
+
+    fun pruneLogsOlderThanDays(days: Int, onComplete: (Result<Int>) -> Unit) {
+        if (_isPruningLogs.value) return
+        viewModelScope.launch {
+            _isPruningLogs.value = true
+            try {
+                onComplete(repository.pruneLogsOlderThanDays(days))
+            } finally {
+                _isPruningLogs.value = false
+            }
+        }
+    }
+
     fun selectTelemetry(log: TelemetryLog?) {
         _selectedTelemetry.value = log
     }

@@ -17,12 +17,14 @@ import {
 import { auth, isFirebaseConfigured } from "./lib/firebase";
 import {
   appendTelemetryLogInCloud,
+  countTelemetryLogsOlderThanDaysInCloud,
   createCustomComboInCloud,
   DEFAULT_COMBOS_SEED,
   DEFAULT_PROVIDERS_SEED,
   deleteTelemetryLogInCloud,
   ensureUserWorkspaceSeeded,
   pingProviderInCloud,
+  pruneTelemetryLogsOlderThanDaysInCloud,
   resetAllCircuitsInCloud,
   saveProviderKeyMaskInCloud,
   saveProviderRateLimitsInCloud,
@@ -39,6 +41,7 @@ import {
   unlockCircuitAlertAudio,
 } from "./lib/audioAlert";
 import {
+  buildGlassGradientCss,
   GlassSurfaceControls,
   readGlassPrefs,
   saveGlassPrefs,
@@ -357,6 +360,13 @@ function AuthenticatedConsole({ user }: { user: User }) {
       data-accent={accentTheme}
       data-glass-contrast={glassPrefs.highContrastBorders ? "high" : "standard"}
       data-glass-blur={glassPrefs.blurIntensity}
+      data-glass-preset={glassPrefs.preset ?? "custom"}
+      data-glass-gradient={glassPrefs.gradient?.enabled ? "on" : "off"}
+      style={
+        {
+          "--omni-glass-gradient": buildGlassGradientCss(glassPrefs.gradient),
+        } as React.CSSProperties
+      }
       className="min-h-screen bg-[#0B0F19] text-[#F1F5F9] flex"
     >
       {/* Desktop Sidebar */}
@@ -627,6 +637,15 @@ function AuthenticatedConsole({ user }: { user: User }) {
             <InspectorView
               logs={logs}
               onDeleteLog={(logId) => deleteTelemetryLogInCloud(user.uid, logId)}
+              onCountLogsOlderThan={(days) =>
+                countTelemetryLogsOlderThanDaysInCloud(user.uid, days)
+              }
+              onPruneLogsOlderThan={async (days) => {
+                const deleted = await pruneTelemetryLogsOlderThanDaysInCloud(user.uid, days);
+                const cutoffMs = Date.now() - days * 86_400_000;
+                setLogs((prev) => prev.filter((l) => l.createdAtMs >= cutoffMs));
+                return deleted;
+              }}
             />
           )}
         </main>
